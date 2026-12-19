@@ -11,6 +11,7 @@ pub mod cached;
 pub mod creator;
 pub mod history;
 pub mod loadout;
+pub mod injection;
 pub mod login;
 pub mod personalization;
 pub mod settings;
@@ -29,6 +30,7 @@ use crate::cs2::{CsLoadoutService, CsPremierScoreService};
 use crate::cs2_cloud::Cs2CloudService;
 use crate::csweapon::by_def;
 use crate::i18n::{available_languages, initialize as init_i18n, set_language, t, tf};
+use crate::injector::{inject_dll, list_processes, validate_dll_path, ProcessInfo};
 use crate::license::{default_servers, SteamLicenseClient};
 use crate::models::{
     AccountGroup, AccountImportEntry, AppSettings, CachedSteamLoginAccount, CsLoadoutPreset,
@@ -65,6 +67,7 @@ pub enum Page {
     History,
     CachedAccounts,
     Loadout,
+    Injection,
     Personalization,
     Settings,
     Updates,
@@ -79,6 +82,7 @@ impl Page {
             Page::History => "history",
             Page::CachedAccounts => "cached",
             Page::Loadout => "loadout",
+            Page::Injection => "injection",
             Page::Personalization => "personalization",
             Page::Settings => "settings",
             Page::Updates => "updates",
@@ -92,6 +96,7 @@ impl Page {
             "history" => Page::History,
             "cached" => Page::CachedAccounts,
             "loadout" => Page::Loadout,
+            "injection" => Page::Injection,
             "personalization" => Page::Personalization,
             "settings" => Page::Settings,
             "updates" => Page::Updates,
@@ -213,6 +218,16 @@ pub enum ConfirmAction {
     DownloadUpdate,
 }
 
+pub struct InjectionState {
+    pub processes: Vec<ProcessInfo>,
+    pub loading: bool,
+    pub search: String,
+    pub selected_pid: Option<u32>,
+    pub dll_path: Option<PathBuf>,
+    pub injecting: bool,
+    pub last_result: Option<Result<String, String>>,
+}
+
 pub struct GuardDialogState {
     pub title: String,
     pub message: String,
@@ -240,6 +255,7 @@ pub struct CalovoWinUi {
     pub banner_timer: Option<ComponentTimer>,
     pub confirm: Option<(String, String, ConfirmAction)>,
     pub guard: Option<GuardDialogState>,
+    pub injection: InjectionState,
     pub login: LoginState,
     pub creator: CreatorState,
     pub history_ui: HistoryUiState,
@@ -484,6 +500,17 @@ pub enum Msg {
     PushCs2Now,
 
     // Update
+    // DLL Injection
+    InjectRefreshProcesses,
+    InjectProcessesLoaded(Result<Vec<ProcessInfo>, String>),
+    InjectSearchChanged(String),
+    InjectSelectProcess(u32),
+    InjectPickDll,
+    InjectClearDll,
+    InjectRun,
+    InjectDone(Result<String, String>),
+
+    // Update
     CheckUpdate,
     UpdateCheckDone(Result<GitHubUpdateInfo, String>),
     RequestDownloadUpdate,
@@ -622,6 +649,15 @@ impl Component for CalovoWinUi {
                 cs2_pushing: false,
             },
             cooldown_tick: None,
+            injection: InjectionState {
+                processes: Vec::new(),
+                loading: false,
+                search: String::new(),
+                selected_pid: None,
+                dll_path: None,
+                injecting: false,
+                last_result: None,
+            },
             update: UpdateState {
                 latest: None,
                 checking: true,
@@ -644,6 +680,11 @@ impl Component for CalovoWinUi {
                     Page::History => self.reload_history(),
                     Page::CachedAccounts => self.reload_cached(),
                     Page::Creator => self.reload_vault(),
+                    Page::Injection => {
+                        if !self.injection.loading {
+                            self.update(Msg::InjectRefreshProcesses, ctx);
+                        }
+                    }
                     Page::Settings if self.settings_ui.cs2_sources.is_empty() && !self.settings_ui.cs2_sources_loading => {
                         self.update(Msg::RefreshCs2Sources, ctx);
                     }
@@ -1579,6 +1620,81 @@ impl Component for CalovoWinUi {
             }
 
             // Update
+            // DLL Injection
+            Msg::InjectRefreshProcesses => {
+                if self.injection.loading {
+                    return;
+                }
+                self.injection.loading = true;
+                ctx.spawn_background(|_| Msg::InjectProcessesLoaded(list_processes()));
+            }
+            Msg::InjectProcessesLoaded(res) => {
+                self.injection.loading = false;
+                match res {
+                    Ok(processes) => {
+                        if let Some(pid) = self.injection.selected_pid {
+                            if !processes.iter().any(|p| p.pid == pid) {
+                                self.injection.selected_pid = None;
+                            }
+                        }
+                        self.injection.processes = processes;
+                    }
+                    Err(e) => self.injection.last_result = Some(Err(e)),
+                }
+            }
+            Msg::InjectSearchChanged(v) => self.injection.search = v,
+            Msg::InjectSelectProcess(pid) => {
+                self.injection.selected_pid = Some(pid);
+                self.injection.last_result = None;
+            }
+            Msg::InjectPickDll => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("DLL", &["dll"])
+                    .pick_file()
+                {
+                    match validate_dll_path(&p) {
+                        Ok(path) => {
+                            self.injection.dll_path = Some(path);
+                            self.injection.last_result = None;
+                        }
+                        Err(e) => self.injection.last_result = Some(Err(e)),
+                    }
+                }
+            }
+            Msg::InjectClearDll => {
+                self.injection.dll_path = None;
+                self.injection.last_result = None;
+            }
+            Msg::InjectRun => {
+                let Some(pid) = self.injection.selected_pid else { return; };
+                let Some(dll) = self.injection.dll_path.clone() else { return; };
+                if self.injection.injecting {
+                    return;
+                }
+                self.injection.injecting = true;
+                self.injection.last_result = None;
+                let target = self
+                    .injection
+                    .processes
+                    .iter()
+                    .find(|p| p.pid == pid)
+                    .map(|p| format!("{} (PID {})", p.name, pid))
+                    .unwrap_or_else(|| format!("PID {pid}"));
+                let dll_name = dll
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dll.display().to_string());
+                ctx.spawn_background(move |_| {
+                    let res = inject_dll(pid, &dll)
+                        .map(|()| format!("Injected '{dll_name}' into {target}."));
+                    Msg::InjectDone(res)
+                });
+            }
+            Msg::InjectDone(res) => {
+                self.injection.injecting = false;
+                self.injection.last_result = Some(res);
+            }
+
             Msg::CheckUpdate => {
                 self.update.checking = true;
                 self.update.error = None;
@@ -1677,6 +1793,11 @@ impl Component for CalovoWinUi {
                 .content(t("Nav_Personalization"))
                 .icon(Icon::font("\u{E790}"))
                 .is_selected(self.page == Page::Personalization),
+            NavigationViewItem::new()
+                .tag(Page::Injection.tag())
+                .content("Injection")
+                .icon(Icon::font("\u{E8E5}"))
+                .is_selected(self.page == Page::Injection),
         );
 
         let update_badge = self.update.latest.as_ref().is_some_and(|i| i.is_update_available);
@@ -1709,6 +1830,7 @@ impl Component for CalovoWinUi {
             Page::CachedAccounts => cached::view(self, ctx),
             Page::Loadout => loadout::view(self, ctx),
             Page::Personalization => personalization::view(self, ctx),
+            Page::Injection => injection::view(self, ctx),
             Page::Settings => settings::view(self, ctx),
             Page::Updates => updates::view(self, ctx),
             Page::About => about::view(self, ctx),
