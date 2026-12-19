@@ -326,16 +326,107 @@ impl GitHubUpdateService {
         let site = resolve_proxy_site(Some(&selected));
         let metadata_url = build_proxy_url(site.url_prefix, LATEST_METADATA_URL);
 
-        let response = self
+        let primary = self
             .http
             .get(&metadata_url)
             .send()
-            .await?
-            .error_for_status()?;
-        let text = response.text().await?;
+            .await
+            .and_then(|r| r.error_for_status());
+        let text = match primary {
+            Ok(response) => response.text().await?,
+            Err(primary_error) => {
+                // The `latest.json` asset is missing (HTTP 404) or unreachable. Fall back to the
+                // GitHub Releases API so a release without that file still updates correctly.
+                match self.fetch_latest_release_metadata(site).await {
+                    Ok(Some(metadata)) => return Ok(self.metadata_to_info(site, metadata)),
+                    Ok(None) => {
+                        // The repository or its releases are not public yet: this is not an error
+                        // for the user, report "up to date" instead of a scary startup banner.
+                        return Ok(self.no_release_info(site));
+                    }
+                    Err(_) => return Err(primary_error.into()),
+                }
+            }
+        };
         let maybe_metadata: Option<GitHubReleaseMetadataDto> = serde_json::from_str(&text)?;
         let metadata = maybe_metadata.ok_or_else(|| anyhow::anyhow!(t("Update_EmptyResponse")))?;
+        Ok(self.metadata_to_info(site, metadata))
+    }
 
+    /// Resolves the latest release through the GitHub Releases API and maps it to the
+    /// `latest.json` metadata shape. Returns `Ok(None)` when the repository has no release
+    /// or is not public (HTTP 404).
+    async fn fetch_latest_release_metadata(
+        &self,
+        site: &GitHubProxySite,
+    ) -> Result<Option<GitHubReleaseMetadataDto>> {
+        #[derive(Deserialize)]
+        struct ApiRelease { tag_name: Option<String>, body: Option<String>, assets: Vec<ApiAsset> }
+        #[derive(Deserialize)]
+        struct ApiAsset { name: Option<String>, size: Option<u64>, browser_download_url: Option<String> }
+
+        let api_url = build_proxy_url(
+            site.url_prefix,
+            "https://api.github.com/repos/EfeSerindik/CalovoCSTools/releases/latest",
+        );
+        let response = self.http.get(&api_url).send().await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = response.error_for_status()?;
+        let text = response.text().await?;
+        let release: ApiRelease = serde_json::from_str(&text)?;
+        let tag = release.tag_name.unwrap_or_default();
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| {
+                a.browser_download_url
+                    .as_deref()
+                    .is_some_and(|u| u.to_lowercase().contains("setup"))
+            })
+            .or_else(|| release.assets.first());
+        let changelog = release
+            .body
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().trim_start_matches(['-', '*', '#', ' ']).to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        Ok(Some(GitHubReleaseMetadataDto {
+            version: Some(tag.clone()),
+            tag: Some(tag),
+            artifact_name: asset.and_then(|a| a.name.clone()),
+            artifact_size: asset.and_then(|a| a.size),
+            artifact_type: Some("exe".into()),
+            artifact_sha256: None,
+            changelog: Some(changelog),
+        }))
+    }
+
+    fn no_release_info(&self, site: &GitHubProxySite) -> GitHubUpdateInfo {
+        let current = Self::current_version();
+        GitHubUpdateInfo {
+            current_version: current.clone(),
+            latest_version: current,
+            latest_tag: "latest".into(),
+            is_update_available: false,
+            release_url: build_proxy_url(site.url_prefix, RELEASES_URL),
+            artifact_name: None,
+            artifact_url: None,
+            artifact_size: None,
+            artifact_type: None,
+            artifact_sha256: None,
+            changelog: Vec::new(),
+            checked_at: Some(Local::now()),
+        }
+    }
+
+    fn metadata_to_info(
+        &self,
+        site: &GitHubProxySite,
+        metadata: GitHubReleaseMetadataDto,
+    ) -> GitHubUpdateInfo {
         let latest_tag = match metadata.tag.as_deref() {
             Some(tag) if !tag.trim().is_empty() => tag.to_string(),
             _ => "latest".to_string(),
@@ -364,7 +455,7 @@ impl GitHubUpdateService {
         let release_url = build_proxy_url(site.url_prefix, &release_base_url);
         let is_update_available = is_newer_version(&latest_version, &current_version);
 
-        Ok(GitHubUpdateInfo {
+        GitHubUpdateInfo {
             current_version,
             latest_version,
             latest_tag,
@@ -377,7 +468,7 @@ impl GitHubUpdateService {
             artifact_sha256: metadata.artifact_sha256,
             changelog,
             checked_at: Some(Local::now()),
-        })
+        }
     }
 
     pub async fn probe_latency_async(&self, proxy_code: Option<&str>) -> Result<Duration> {

@@ -1,4 +1,5 @@
 pub mod models;
+pub mod demo;
 pub mod i18n;
 pub mod util;
 pub mod csweapon;

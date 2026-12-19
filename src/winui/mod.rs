@@ -9,6 +9,7 @@
 pub mod about;
 pub mod cached;
 pub mod creator;
+pub mod demo;
 pub mod history;
 pub mod loadout;
 pub mod injection;
@@ -68,6 +69,7 @@ pub enum Page {
     CachedAccounts,
     Loadout,
     Injection,
+    DemoViewer,
     Personalization,
     Settings,
     Updates,
@@ -83,6 +85,7 @@ impl Page {
             Page::CachedAccounts => "cached",
             Page::Loadout => "loadout",
             Page::Injection => "injection",
+            Page::DemoViewer => "demoviewer",
             Page::Personalization => "personalization",
             Page::Settings => "settings",
             Page::Updates => "updates",
@@ -97,6 +100,7 @@ impl Page {
             "cached" => Page::CachedAccounts,
             "loadout" => Page::Loadout,
             "injection" => Page::Injection,
+            "demoviewer" => Page::DemoViewer,
             "personalization" => Page::Personalization,
             "settings" => Page::Settings,
             "updates" => Page::Updates,
@@ -265,6 +269,8 @@ pub struct CalovoWinUi {
     pub settings_ui: SettingsUiState,
     pub cooldown_tick: Option<ComponentTimer>,
     pub update: UpdateState,
+    pub demo: demo::DemoState,
+    pub icon_path: String,
 }
 
 impl CalovoWinUi {
@@ -513,9 +519,29 @@ pub enum Msg {
     // Update
     CheckUpdate,
     UpdateCheckDone(Result<GitHubUpdateInfo, String>),
+    StartupUpdateCheckDone(Result<GitHubUpdateInfo, String>),
     RequestDownloadUpdate,
     CancelUpdateDownload,
     UpdateDownloadDone(Result<PathBuf, String>),
+
+    // Demo Viewer
+    DemoPickFile,
+    DemoLoadSample,
+    DemoLoadDone(Result<Arc<demo::Replay>, String>),
+    DemoLoadingTick,
+    DemoTogglePlay,
+    DemoTick,
+    DemoSeek(f64),
+    DemoStepBack,
+    DemoStepForward,
+    DemoPrevRound,
+    DemoNextRound,
+    DemoRestartRound,
+    DemoCycleSpeed,
+    DemoSetMode(demo::DemoMode),
+    DemoSetHeatKind(usize),
+    DemoSetSideFilter(usize),
+    DemoSetGrenadeKind(usize),
 }
 
 impl Component for CalovoWinUi {
@@ -558,10 +584,23 @@ impl Component for CalovoWinUi {
 
         log_info(format!("Calovo WinUI 3 shell started (v{CURRENT_VERSION})"));
 
-        // Kick off non-blocking startup update check.
+        // Extract the window icon next to the app data so the taskbar and Alt+Tab show it.
+        let icon_path = {
+            let dir = crate::models::app_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let file = dir.join("app.ico");
+            let bytes: &[u8] = include_bytes!("../../assets/AppIcon.ico");
+            let stale = std::fs::read(&file).map(|b| b != bytes).unwrap_or(true);
+            if stale {
+                let _ = std::fs::write(&file, bytes);
+            }
+            file.to_string_lossy().into_owned()
+        };
+
+        // Kick off non-blocking startup update check. Startup errors stay silent.
         ctx.spawn_background(|_| {
             let res = block_on(GitHubUpdateService::new().check_latest_async()).map_err(|e| e.to_string());
-            Msg::UpdateCheckDone(res)
+            Msg::StartupUpdateCheckDone(res)
         });
 
         Self {
@@ -668,6 +707,8 @@ impl Component for CalovoWinUi {
                 total: None,
                 cancel_flag: None,
             },
+            demo: demo::DemoState::default(),
+            icon_path,
         }
     }
 
@@ -1750,6 +1791,150 @@ impl Component for CalovoWinUi {
                     Err(e) => self.show_banner(format!("Update failed: {e}"), InfoSeverity::Error, ctx),
                 }
             }
+            Msg::StartupUpdateCheckDone(res) => {
+                // A failed startup check (offline, missing release) is not a user-facing error.
+                self.update.checking = false;
+                self.update.checked_at = Some(Local::now());
+                if let Ok(info) = res {
+                    self.update.error = None;
+                    self.update.latest = Some(info);
+                }
+            }
+
+            // Demo Viewer
+            Msg::DemoPickFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CS2 Demo", &["dem"])
+                    .pick_file()
+                {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "demo.dem".into());
+                    self.demo_begin_loading(name, Some(path.clone()));
+                    let progress = self.demo.progress.clone();
+                    ctx.spawn_background(move |_| {
+                        let res = demo::parse_demo_file(&path, &progress);
+                        Msg::DemoLoadDone(res)
+                    });
+                    let _ = ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick);
+                }
+            }
+            Msg::DemoLoadSample => match demo::load_sample() {
+                Ok(replay) => {
+                    self.demo.loading = false;
+                    self.demo.load_replay(replay, "sample_inferno".into());
+                }
+                Err(e) => self.demo.fail(e),
+            },
+            Msg::DemoLoadDone(res) => {
+                self.demo.loading = false;
+                match res {
+                    Ok(replay) => {
+                        let name = self.demo.file_name.clone();
+                        self.demo.load_replay(replay, name);
+                    }
+                    Err(e) => self.demo.fail(e),
+                }
+            }
+            Msg::DemoLoadingTick => {
+                if self.demo.is_loading() {
+                    let _ = ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick);
+                }
+            }
+            Msg::DemoTogglePlay => {
+                if self.demo.mode != demo::DemoMode::Replay || self.demo.replay.is_none() {
+                    return;
+                }
+                if self.demo.playing {
+                    self.demo.playing = false;
+                } else {
+                    if let Some(round) = self.demo.current_round() {
+                        let (t_min, t_max) = demo::round_t_range(round);
+                        if self.demo.t >= t_max - 0.02 {
+                            self.demo.t = t_min;
+                        }
+                    }
+                    self.demo.playing = true;
+                    let _ = ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick);
+                }
+            }
+            Msg::DemoTick => {
+                if demo::tick(self) {
+                    let _ = ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick);
+                }
+            }
+            Msg::DemoSeek(t) => {
+                if let Some(round) = self.demo.current_round() {
+                    let (t_min, t_max) = demo::round_t_range(round);
+                    self.demo.t = t.clamp(t_min, t_max);
+                }
+            }
+            Msg::DemoStepBack => {
+                if let Some(round) = self.demo.current_round() {
+                    let (t_min, _) = demo::round_t_range(round);
+                    self.demo.t = (self.demo.t - 5.0).max(t_min);
+                }
+            }
+            Msg::DemoStepForward => {
+                if let Some(round) = self.demo.current_round() {
+                    let (_, t_max) = demo::round_t_range(round);
+                    self.demo.t = (self.demo.t + 5.0).min(t_max);
+                }
+            }
+            Msg::DemoPrevRound => {
+                if self.demo.round_idx > 0 {
+                    self.demo.round_idx -= 1;
+                    self.demo.playing = false;
+                    if let Some(round) = self.demo.current_round() {
+                        self.demo.t = demo::round_t_range(round).0;
+                    }
+                }
+            }
+            Msg::DemoNextRound => {
+                let len = self.demo.replay.as_ref().map(|r| r.rounds.len()).unwrap_or(0);
+                if self.demo.round_idx + 1 < len {
+                    self.demo.round_idx += 1;
+                    self.demo.playing = false;
+                    if let Some(round) = self.demo.current_round() {
+                        self.demo.t = demo::round_t_range(round).0;
+                    }
+                }
+            }
+            Msg::DemoRestartRound => {
+                self.demo.playing = false;
+                if let Some(round) = self.demo.current_round() {
+                    self.demo.t = demo::round_t_range(round).0;
+                }
+            }
+            Msg::DemoCycleSpeed => {
+                self.demo.speed = match self.demo.speed {
+                    s if s < 1.5 => 2.0,
+                    s if s < 3.0 => 4.0,
+                    s if s < 6.0 => 8.0,
+                    _ => 1.0,
+                };
+            }
+            Msg::DemoSetMode(mode) => {
+                self.demo.mode = mode;
+                if mode != demo::DemoMode::Replay {
+                    self.demo.playing = false;
+                }
+                if mode == demo::DemoMode::Heatmap {
+                    demo::refresh_heat(self);
+                }
+            }
+            Msg::DemoSetHeatKind(kind) => {
+                self.demo.heat_kind = kind.min(2);
+                demo::refresh_heat(self);
+            }
+            Msg::DemoSetSideFilter(side) => {
+                self.demo.side_filter = side.min(2);
+                demo::refresh_heat(self);
+            }
+            Msg::DemoSetGrenadeKind(kind) => {
+                self.demo.grenade_kind = kind.min(4);
+            }
         }
         self.ensure_cooldown_tick(ctx);
     }
@@ -1788,6 +1973,11 @@ impl Component for CalovoWinUi {
                 .content(t("Nav_Loadout"))
                 .icon(Icon::font("\u{E7FC}"))
                 .is_selected(self.page == Page::Loadout),
+            NavigationViewItem::new()
+                .tag(Page::DemoViewer.tag())
+                .content(tr("Nav_DemoViewer", "Demo Viewer"))
+                .icon(Icon::font("\u{E714}"))
+                .is_selected(self.page == Page::DemoViewer),
             NavigationViewItem::new()
                 .tag(Page::Personalization.tag())
                 .content(t("Nav_Personalization"))
@@ -1829,6 +2019,7 @@ impl Component for CalovoWinUi {
             Page::History => history::view(self, ctx),
             Page::CachedAccounts => cached::view(self, ctx),
             Page::Loadout => loadout::view(self, ctx),
+            Page::DemoViewer => demo::view(self, ctx),
             Page::Personalization => personalization::view(self, ctx),
             Page::Injection => injection::view(self, ctx),
             Page::Settings => settings::view(self, ctx),
@@ -1901,6 +2092,7 @@ impl Component for CalovoWinUi {
         ctx.window_visuals(
             WindowVisuals::new()
                 .backdrop(SystemBackdrop::Mica)
+                .icon(self.icon_path.as_str())
                 .theme(self.current_theme())
                 .client_size(1320.0, 860.0)
                 .constraints(WindowConstraints {

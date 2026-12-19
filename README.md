@@ -6,6 +6,7 @@ It manages Steam accounts with an **EYA token** (a Steam login credential), so y
 
 ## Features
 
+- **Demo Viewer** – native Rust rewrite of the CS2d viewer: open a CS2 `.dem` file for a fast 2D radar replay with round playback, speed control, scoreboard and killfeed, heatmaps (deaths, presence, utility) and grenade trajectories, or load the bundled sample match
 - **Steam Login** – one-click login with an EYA token, username/password login with Steam Guard, or license-key (auto) login
 - **Steam Account Creation** – email and Steam verification code fields, secure random password generator, random or custom usernames, and a credential vault encrypted with Windows DPAPI
 - **Account History** – search, groups, notes, filters (VAC, region, Premier score), batch actions, import from clipboard, white-account import, CSV-style export
@@ -68,7 +69,8 @@ Use **Open Data Folder** on the Settings page to reach it.
 src/
   main.rs            Entry point (GUI and hidden CS2 cloud worker mode)
   lib.rs             Module exports
-  winui/             Native WinUI 3 UI (shell, pages, style helpers)
+  winui/             Native WinUI 3 UI (shell, pages, style helpers, demo viewer)
+  demo/              CS2 .dem parser (ported from CS2d / source2-demo)
   backend.rs         Shared Tokio runtime, HTTP client, clipboard helpers
   steam_config.rs    Steam config and cached login services
   credentials.rs     Steam credentials and Steam Guard auth
