@@ -105,6 +105,18 @@ pub fn badge(label: &str, color: Color) -> Border {
         )
 }
 
+/// Standard outer padding and layout container shared by all pages.
+pub const PAGE_PADDING: f64 = 28.0;
+
+/// Wraps page content in consistent padding, spacing, and a subtle fade transition.
+pub fn page_container(children: impl IntoViews) -> View {
+    Border::new()
+        .padding(Thickness::uniform(PAGE_PADDING))
+        .opacity_transition(PAGE_FADE)
+        .content(StackPanel::new().spacing(16.0).children(children))
+        .into()
+}
+
 /// Standard page header with title, optional subtitle, and right-aligned action view.
 pub fn page_header(title: &str, subtitle: &str, right: Option<View>) -> View {
     let left = StackPanel::new().spacing(2.0).children((

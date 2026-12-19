@@ -1,7 +1,7 @@
 //! CS2 Loadout preset editor with native crisp SVG weapon icons for BOTH slots and pool.
 
 use crate::csweapon::{by_def, for_team_group, weapon_svg_bytes, CsLoadoutGroup};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::winui::style::*;
 use crate::winui::{CalovoWinUi, Msg};
 use windows_reactor::*;
@@ -11,44 +11,59 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 
     let header = page_header(
         &t("Nav_Loadout"),
-        "Select a weapon below, then click a compatible slot to equip it. Changes save automatically.",
+        &t("Loadout_Help"),
         Some(
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
                     Button::new()
-                        .style(if !ct { ButtonStyle::Accent } else { ButtonStyle::Default })
-                        .on_click(ctx.message(Msg::LoadoutSetTeam(false)))
-                        .content("Terrorist (T)"),
-                    Button::new()
-                        .style(if ct { ButtonStyle::Accent } else { ButtonStyle::Default })
-                        .on_click(ctx.message(Msg::LoadoutSetTeam(true)))
-                        .content("Counter-Terrorist (CT)"),
-                    Button::new()
-                        .on_click(ctx.message(Msg::LoadoutResetDefault))
-                        .content(icon_button("\u{E777}", "Reset Default")),
-                    Button::new()
                         .style(ButtonStyle::Accent)
                         .is_enabled(!app.busy)
                         .on_click(ctx.message(Msg::ApplyLoadout))
-                        .content(icon_button("\u{E768}", &t("Login_ApplyLoadout"))),
+                        .content(icon_button("\u{E768}", &t("Login_Btn_ApplyLoadout"))),
                 ))
                 .into(),
         ),
     );
 
+    let team_row = card(
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(10.0)
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .grid_column(0)
+                    .children((
+                        Button::new()
+                            .style(if !ct { ButtonStyle::Accent } else { ButtonStyle::Default })
+                            .on_click(ctx.message(Msg::LoadoutSetTeam(false)))
+                            .content(t("Loadout_Team_T_Label")),
+                        Button::new()
+                            .style(if ct { ButtonStyle::Accent } else { ButtonStyle::Default })
+                            .on_click(ctx.message(Msg::LoadoutSetTeam(true)))
+                            .content(t("Loadout_Team_Ct_Label")),
+                    )),
+                Button::new()
+                    .on_click(ctx.message(Msg::LoadoutResetDefault))
+                    .content(icon_button("\u{E777}", &t("Loadout_ResetDefault")))
+                    .grid_column(1),
+            )),
+    );
+
     let picked_banner: View = if let Some(def) = app.loadout_ui.picked_def {
         let name = by_def(def)
             .map(|w| w.localized_name())
-            .unwrap_or_else(|| format!("Item #{def}"));
+            .unwrap_or_else(|| tf("Loadout_ItemHash_Format", &[def.to_string()]));
         InfoBar::new()
             .severity(InfoBarSeverity::Informational)
             .is_open(true)
             .is_closable(true)
             .on_closed(ctx.message(Msg::LoadoutClearPick))
-            .title("Weapon Selected")
-            .message(format!("Click any highlighted slot in the same category to equip {name}."))
+            .title(t("Loadout_WeaponSelected"))
+            .message(tf("Loadout_WeaponSelected_Format", &[name]))
             .into()
     } else {
         Border::new().height(0.0).into()
@@ -124,23 +139,16 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 
     let pool_card = card(
         StackPanel::new().spacing(12.0).children((
-            section_title("Available Weapons Pool"),
+            section_title(&t("Loadout_AvailablePool")),
             if pool_sections.is_empty() {
-                View::from(caption("All team weapons are currently equipped."))
+                View::from(caption(&t("Loadout_AllEquipped")))
             } else {
                 View::from(StackPanel::new().spacing(10.0).children(pool_sections))
             },
         )),
     );
 
-    Border::new()
-        .padding(Thickness::uniform(24.0))
-        .content(
-            StackPanel::new()
-                .spacing(16.0)
-                .children((header, picked_banner, grid, pool_card)),
-        )
-        .into()
+    page_container((header, team_row, picked_banner, grid, pool_card))
 }
 
 fn group_column(
@@ -163,7 +171,7 @@ fn group_column(
         let weapon = def.and_then(by_def);
         let label = weapon
             .map(|w| w.localized_name())
-            .unwrap_or_else(|| format!("Slot {slot} (Empty)"));
+            .unwrap_or_else(|| tf("Loadout_SlotEmpty_Format", &[slot.to_string()]));
 
         let cell_body = Grid::new()
             .columns([GridLength::Pixel(96.0), GridLength::STAR])
@@ -189,11 +197,11 @@ fn group_column(
                             .font_weight(FontWeight::MEDIUM)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         caption(&if compatible {
-                            format!("Click to equip in slot #{slot}")
+                            tf("Loadout_EquipHint_Format", &[slot.to_string()])
                         } else if def.is_some() {
-                            format!("Slot #{slot} • click to unequip")
+                            tf("Loadout_UnequipHint_Format", &[slot.to_string()])
                         } else {
-                            format!("Slot #{slot}")
+                            tf("Loadout_Slot_Format", &[slot.to_string()])
                         }),
                     )),
             ));

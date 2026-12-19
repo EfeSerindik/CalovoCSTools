@@ -14,7 +14,8 @@ It manages Steam accounts with an **EYA token** (a Steam login credential), so y
 - **Profile Personalization** – nickname, real name, bio, and avatar (saved as a 512×512 JPEG)
 - **CS2 Settings Cloud Sync** – copy CS2 settings between accounts via Steam Cloud
 - **Workshop Cleanup** – clear CS2 Workshop subscriptions
-- **Auto Update** – GitHub release check with optional mirror proxy and latency test
+- **Updates** – separate Updates page with a single Update button, confirmation popup, GitHub release notes, optional mirror proxy, and latency test
+- **About** – application information, version, credits, license, and repository links
 - **Native WinUI 3 UI** – Mica backdrop, custom title bar, NavigationView, ContentDialogs, Fluent cards, automatic Light / Dark / System theme, and 5 interface languages (English, Turkish, Russian, Simplified Chinese, Traditional Chinese)
 
 ## Requirements
@@ -54,6 +55,7 @@ Use **Open Data Folder** on the Settings page to reach it.
 
 - Created account passwords and verification codes are encrypted at rest with Windows DPAPI (per-user scope).
 - Calovo never bypasses Steam CAPTCHA, email verification, VAC, or any anti-cheat system.
+- VACNet is Valve's server-side system. Calovo does not include any bypass, cheat, or kernel-level workaround.
 
 ## Notes
 

@@ -1,6 +1,6 @@
 //! Steam Profile Personalization & Avatar editor (theme-aware WinUI 3).
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::winui::style::*;
 use crate::winui::{CalovoWinUi, Msg};
 use std::rc::Rc;
@@ -9,13 +9,13 @@ use windows_reactor::*;
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
         &t("Nav_Personalization"),
-        "Customize your Steam nickname, real name, bio, and avatar. Settings save automatically.",
+        &t("Personal_Subtitle"),
         Some(
             Button::new()
                 .style(ButtonStyle::Accent)
                 .is_enabled(!app.busy)
                 .on_click(ctx.message(Msg::ApplyPersonalization))
-                .content(icon_button("\u{E768}", &t("Login_Personalize")))
+                .content(icon_button("\u{E768}", &t("Login_Btn_Personalize")))
                 .into(),
         ),
     );
@@ -23,12 +23,12 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let name_len = app.personal.persona_name.chars().count();
     let profile_card = card(
         StackPanel::new().spacing(12.0).children((
-            section_title("Profile Details"),
+            section_title(&t("Personal_ProfileDetails")),
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     TextBlock::new()
-                        .text("Nickname")
+                        .text(t("Personal_Nickname"))
                         .font_size(13.0)
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_column(0),
@@ -36,26 +36,26 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                         .grid_column(1),
                 )),
             TextBox::new()
-                .placeholder_text("Enter display nickname")
+                .placeholder_text(t("Personal_Nickname_Placeholder"))
                 .text(&app.personal.persona_name)
                 .on_text_changed(ctx.callback(|v: Rc<str>| Msg::PersonalNameChanged(v.to_string()))),
             TextBox::new()
-                .header("Real Name")
-                .placeholder_text("Optional real name")
+                .header(t("Personal_RealName"))
+                .placeholder_text(t("Personal_RealName_Placeholder"))
                 .text(&app.personal.real_name)
                 .on_text_changed(ctx.callback(|v: Rc<str>| Msg::PersonalRealNameChanged(v.to_string()))),
             TextBox::new()
-                .header("Summary / Bio")
-                .placeholder_text("Optional profile bio")
+                .header(t("Personal_Summary"))
+                .placeholder_text(t("Personal_Summary_Placeholder"))
                 .text(&app.personal.summary)
                 .accepts_return(true)
                 .text_wrapping(TextWrapping::Wrap)
                 .min_height(96.0)
                 .on_text_changed(ctx.callback(|v: Rc<str>| Msg::PersonalSummaryChanged(v.to_string()))),
             ToggleSwitch::new()
-                .header("Clear alias history on personalize")
-                .on_content("Enabled")
-                .off_content("Disabled")
+                .header(t("Personal_ClearAlias"))
+                .on_content(t("Common_Enabled"))
+                .off_content(t("Common_Disabled"))
                 .is_on(app.personal.clear_alias)
                 .on_toggled(ctx.callback(|v: bool| Msg::PersonalClearAliasChanged(v))),
         )),
@@ -105,7 +105,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 
     let avatar_card = card(
         StackPanel::new().spacing(12.0).children((
-            section_title("Avatar Image"),
+            section_title(&t("Personal_AvatarImage")),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
@@ -113,25 +113,25 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     Button::new()
                         .style(ButtonStyle::Accent)
                         .on_click(ctx.message(Msg::PersonalPickAvatar))
-                        .content(icon_button("\u{E8B9}", "Choose Image")),
+                        .content(icon_button("\u{E8B9}", &t("Personal_ChooseImage"))),
                     Button::new()
                         .on_click(ctx.message(Msg::PersonalSaveAvatar))
                         .is_enabled(app.personal.source_path.is_some())
-                        .content(icon_button("\u{E74E}", "Save 512×512 JPEG")),
+                        .content(icon_button("\u{E74E}", &t("Personal_SaveAvatar"))),
                     Button::new()
                         .on_click(ctx.message(Msg::PersonalClearAvatar))
                         .is_enabled(app.personal.source_path.is_some())
-                        .content("Clear"),
+                        .content(t("Common_Clear")),
                 )),
             caption(
                 &app.personal
                     .source_path
                     .as_ref()
-                    .map(|p| format!("Selected: {}", p.display()))
-                    .unwrap_or_else(|| "Supports PNG, JPG, BMP, and WebP. Saved as a square 512×512 JPEG.".into()),
+                    .map(|p| tf("Personal_Selected_Format", &[p.display().to_string()]))
+                    .unwrap_or_else(|| t("Personal_AvatarHint")),
             ),
             TextBlock::new()
-                .text("Live Preview (184px / 64px / 32px)")
+                .text(t("Personal_LivePreview"))
                 .font_size(12.5)
                 .font_weight(FontWeight::MEDIUM),
             StackPanel::new()
@@ -139,9 +139,9 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .spacing(16.0)
                 .vertical_alignment(VerticalAlignment::Bottom)
                 .children((
-                    StackPanel::new().spacing(4.0).children((preview_image(148.0), caption("184×184"))),
-                    StackPanel::new().spacing(4.0).children((preview_image(64.0), caption("64×64"))),
-                    StackPanel::new().spacing(4.0).children((preview_image(32.0), caption("32×32"))),
+                    StackPanel::new().spacing(4.0).children((preview_image(148.0), caption(&tf("Personal_PreviewLabel_Format", &["148".into(), "148".into()])))),
+                    StackPanel::new().spacing(4.0).children((preview_image(64.0), caption(&tf("Personal_PreviewLabel_Format", &["64".into(), "64".into()])))),
+                    StackPanel::new().spacing(4.0).children((preview_image(32.0), caption(&tf("Personal_PreviewLabel_Format", &["32".into(), "32".into()])))),
                 )),
         )),
     );
@@ -151,8 +151,5 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         .column_spacing(16.0)
         .children((profile_card.grid_column(0), avatar_card.grid_column(1)));
 
-    Border::new()
-        .padding(Thickness::uniform(24.0))
-        .content(StackPanel::new().spacing(16.0).children((header, cols)))
-        .into()
+    page_container((header, cols))
 }

@@ -1,38 +1,59 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#15283b"/>
-      <stop offset="0.55" stop-color="#0d1824"/>
-      <stop offset="1" stop-color="#070d14"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#17324b"/>
+      <stop offset="0.52" stop-color="#0c1a29"/>
+      <stop offset="1" stop-color="#060d16"/>
     </linearGradient>
     <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#66c0f4"/>
-      <stop offset="1" stop-color="#2a5d82"/>
+      <stop offset="0" stop-color="#8fd6ff" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#3f8fc4" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#1c3d57" stop-opacity="0.55"/>
     </linearGradient>
-    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2a4f6e"/>
-      <stop offset="1" stop-color="#122333"/>
+    <linearGradient id="ring" x1="0.1" y1="0.1" x2="0.9" y2="0.9">
+      <stop offset="0" stop-color="#9adcff"/>
+      <stop offset="0.48" stop-color="#5bb7ef"/>
+      <stop offset="1" stop-color="#2477b8"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8ad4ff"/>
-      <stop offset="1" stop-color="#3e9bd6"/>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c8f24a"/>
+      <stop offset="1" stop-color="#8fbf00"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.32" r="0.62">
-      <stop offset="0" stop-color="#66c0f4" stop-opacity="0.30"/>
-      <stop offset="1" stop-color="#66c0f4" stop-opacity="0"/>
+    <radialGradient id="glow" cx="0.42" cy="0.32" r="0.72">
+      <stop offset="0" stop-color="#5bb7ef" stop-opacity="0.28"/>
+      <stop offset="0.6" stop-color="#2a73a8" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#0c1a29" stop-opacity="0"/>
     </radialGradient>
+    <radialGradient id="dotGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#c8f24a" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#c8f24a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#bg)"/>
-  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#glow)"/>
-  <rect x="18" y="18" width="476" height="476" rx="102" fill="none" stroke="url(#edge)" stroke-opacity="0.6" stroke-width="4"/>
-  <path d="M60 330 L452 116" stroke="#66c0f4" stroke-opacity="0.06" stroke-width="42"/>
-  <path d="M256 74 L402 128 V264 C402 346 340 410 256 446 C172 410 110 346 110 264 V128 Z"
-        fill="url(#shield)" stroke="url(#accent)" stroke-width="16" stroke-linejoin="round"/>
-  <path d="M256 104 L376 148 V262 C376 330 326 382 256 414 C186 382 136 330 136 262 V148 Z"
-        fill="none" stroke="#66c0f4" stroke-opacity="0.28" stroke-width="4"/>
-  <circle cx="256" cy="252" r="64" fill="none" stroke="#eaf4fb" stroke-width="14"/>
-  <circle cx="256" cy="252" r="10" fill="#a4d007"/>
-  <path d="M256 164 V198 M256 306 V340 M168 252 H202 M310 252 H344"
-        stroke="#66c0f4" stroke-width="14" stroke-linecap="round"/>
-  <circle cx="410" cy="118" r="18" fill="#a4d007" stroke="#0d1824" stroke-width="8"/>
+
+  <!-- Rounded app tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow)"/>
+  <rect x="18" y="18" width="476" height="476" rx="110" fill="none" stroke="url(#edge)" stroke-width="4"/>
+
+  <!-- Subtle diagonal highlight -->
+  <path d="M78 356 L390 152 C412 138 438 156 428 180 L392 256 L78 356 Z" fill="url(#shine)"/>
+
+  <!-- Outer orbit ring -->
+  <circle cx="256" cy="256" r="178" fill="none" stroke="#5bb7ef" stroke-opacity="0.14" stroke-width="6"/>
+  <path d="M108 250 A152 152 0 0 1 250 104" fill="none" stroke="#8fd6ff" stroke-opacity="0.35" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Calovo "C" monogram -->
+  <path d="M348.5 350.2 A138 138 0 1 1 348.5 161.8" fill="none" stroke="url(#ring)" stroke-width="58" stroke-linecap="round"/>
+
+  <!-- Inner upward chevron (growth) -->
+  <path d="M218 290 L256 244 L294 290" fill="none" stroke="url(#bolt)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Accent dot finishing the C -->
+  <circle cx="374" cy="256" r="30" fill="url(#dotGlow)"/>
+  <circle cx="374" cy="256" r="17" fill="url(#bolt)"/>
+  <circle cx="369" cy="250" r="5" fill="#e9ff9a" fill-opacity="0.8"/>
 </svg>

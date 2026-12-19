@@ -1,6 +1,6 @@
 //! Cached Steam passwordless login accounts page.
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::util::format_date_time;
 use crate::winui::style::*;
 use crate::winui::{CalovoWinUi, Msg};
@@ -10,7 +10,7 @@ use windows_reactor::*;
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
         &t("Nav_CachedAccounts"),
-        &format!("{} cached account(s) detected on this machine.", app.cached_accounts.len()),
+        &tf("Cached_Subtitle_Format", &[app.cached_accounts.len().to_string()]),
         Some(
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -30,14 +30,14 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     Button::new()
                         .on_click(ctx.message(Msg::RequestClearCached))
                         .is_enabled(!app.cached_accounts.is_empty() && !app.busy)
-                        .content(icon_button("\u{E74D}", &tr("Common_ClearAll", "Clear All"))),
+                        .content(icon_button("\u{E74D}", &t("History_ClearAll"))),
                 ))
                 .into(),
         ),
     );
 
     let search = TextBox::new()
-        .placeholder_text(tr("Cached_Search", "Search cached account, persona, or SteamID64..."))
+        .placeholder_text(t("Cached_Search_Placeholder"))
         .text(&app.cached_ui.search)
         .on_text_changed(ctx.callback(|v: Rc<str>| Msg::CachedSearchChanged(v.to_string())));
 
@@ -62,15 +62,15 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .spacing(10.0)
                 .children((
                     TextBlock::new()
-                        .text(format!("{} selected", app.cached_ui.checked.len()))
+                        .text(tf("Common_Selected_Format", &[app.cached_ui.checked.len().to_string()]))
                         .font_weight(FontWeight::SEMI_BOLD)
                         .vertical_alignment(VerticalAlignment::Center),
                     Button::new()
                         .on_click(ctx.message(Msg::CachedClearSelection))
-                        .content("Clear Selection"),
+                        .content(t("Cached_BatchClear")),
                     Button::new()
                         .on_click(ctx.message(Msg::RequestDeleteCheckedCached))
-                        .content(icon_button("\u{E74D}", "Delete Selected")),
+                        .content(icon_button("\u{E74D}", &t("Cached_BatchDelete"))),
                 )),
         )
         .into()
@@ -79,15 +79,17 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     };
 
     let list_view: View = if filtered.is_empty() {
-        empty_state(
-            "\u{E81C}",
-            if app.cached_accounts.is_empty() {
-                "No cached accounts found"
-            } else {
-                "No matching cached accounts"
-            },
-            "Accounts that have logged into Steam without an EYA token appear here for fast restore.",
-        )
+        let empty_title = if app.cached_accounts.is_empty() {
+            t("Cached_Empty_None")
+        } else {
+            t("Cached_Empty_NoMatch")
+        };
+        let empty_hint = if app.cached_accounts.is_empty() {
+            t("Cached_Empty_None_Hint")
+        } else {
+            t("Cached_Empty_NoMatch_Hint")
+        };
+        empty_state("\u{E81C}", &empty_title, &empty_hint)
     } else {
         let mut rows: Vec<View> = Vec::with_capacity(filtered.len());
         for acct in &filtered {
@@ -129,7 +131,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                                 .on_click(ctx.message(Msg::CachedSelect(key_sel)))
                                 .content(TextBlock::new().text(title).font_size(14.0).font_weight(FontWeight::SEMI_BOLD)),
                             caption(&format!("{}  •  {}", acct.account_name, if acct.steam_id.is_empty() { "—" } else { &acct.steam_id })),
-                            caption(&format!("Cached: {}", format_date_time(acct.cached_at))),
+                            caption(&tf("Cached_Card_CachedAt_Caption_Format", &[format_date_time(acct.cached_at)])),
                         )),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -142,11 +144,11 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                                 .style(ButtonStyle::Accent)
                                 .on_click(ctx.message(Msg::RestoreCached(key_restore)))
                                 .is_enabled(!app.busy)
-                                .content(icon_button("\u{E777}", &tr("Cached_Restore_Short", "Restore"))),
+                                .content(icon_button("\u{E777}", &t("Cached_Restore_Short"))),
                             Button::new()
                                 .on_click(ctx.message(Msg::CachedRequestDeleteOne(key_del)))
                                 .content(FontIcon::new().glyph("\u{E74D}").font_size(14.0).foreground(ACCENT_DANGER))
-                                .tooltip("Delete cached account"),
+                                .tooltip(t("Cached_Tip_Delete")),
                         )),
                 ));
 
@@ -171,15 +173,15 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                         .font_weight(FontWeight::SEMI_BOLD)
                         .horizontal_alignment(HorizontalAlignment::Center),
                     Border::new().height(1.0).background(ThemeBrush::CardStroke),
-                    kv_row("Account", &acct.account_name, None),
+                    kv_row(&t("Cached_Label_Account"), &acct.account_name, None),
                     kv_row("SteamID64", &acct.steam_id, None),
-                    kv_row("Cached At", &format_date_time(acct.cached_at), None),
+                    kv_row(&t("Cached_Label_CachedAt"), &format_date_time(acct.cached_at), None),
                     Button::new()
                         .style(ButtonStyle::Accent)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .is_enabled(!app.busy)
                         .on_click(ctx.message(Msg::RestoreCached(k_restore)))
-                        .content(icon_button("\u{E777}", &tr("Cached_Restore_Button", "Restore Login"))),
+                        .content(icon_button("\u{E777}", &t("Cached_Restore_Button"))),
                 )),
             )
             .into()
@@ -187,7 +189,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
             Border::new().height(0.0).into()
         }
     } else {
-        card(caption("Select a cached account to inspect details.")).into()
+        card(caption(&t("Cached_Detail_SelectHint"))).into()
     };
 
     let split = Grid::new()
@@ -198,12 +200,5 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
             Border::new().grid_column(1).content(detail_panel),
         ));
 
-    Border::new()
-        .padding(Thickness::uniform(24.0))
-        .content(
-            StackPanel::new()
-                .spacing(16.0)
-                .children((header, search, split)),
-        )
-        .into()
+    page_container((header, search, split))
 }

@@ -3,7 +3,7 @@
 use crate::account_history::{
     get_account_key, HistoryAccountFilter, HistoryBooleanFilter, HistoryScoreFilter,
 };
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::util::{
     format_cooldown_countdown_text, format_date_time, format_gc_vac_text, format_player_level_text,
 };
@@ -15,7 +15,7 @@ use windows_reactor::*;
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
         &t("Nav_History"),
-        &format!("{} account(s) saved in history.", app.history.len()),
+        &tf("History_Subtitle_Format", &[app.history.len().to_string()]),
         Some(
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -29,62 +29,68 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                         .style(ButtonStyle::Accent)
                         .on_click(ctx.message(Msg::HistoryQueryAll))
                         .is_enabled(!app.busy && !app.history.is_empty())
-                        .content(icon_button("\u{E9D9}", &tr("History_QueryAll", "Query All"))),
+                        .content(icon_button("\u{E9D9}", &t("History_QueryAll_Button"))),
                     Button::new()
                         .on_click(ctx.message(Msg::HistoryOpenImport))
                         .is_enabled(!app.busy)
-                        .content(icon_button("\u{E8B5}", "Import")),
+                        .content(icon_button("\u{E8B5}", &t("History_Import"))),
                     Button::new()
                         .on_click(ctx.message(Msg::HistoryOpenWhiteImport))
                         .is_enabled(!app.busy)
-                        .content(icon_button("\u{E77B}", "White Import")),
+                        .content(icon_button("\u{E77B}", &t("History_WhiteImport"))),
                 ))
                 .into(),
         ),
     );
 
     // Search & secondary toolbar
-    let mut group_labels = vec!["All Groups".to_string(), "Ungrouped".to_string()];
+    let mut group_labels = vec![t("History_Group_Filter_All"), t("History_Group_Filter_Ungrouped")];
     for g in &app.groups {
         group_labels.push(g.name.clone());
     }
-    let toolbar = Grid::new()
-        .columns([GridLength::STAR, GridLength::Pixel(190.0), GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto])
-        .column_spacing(8.0)
-        .children((
-            TextBox::new()
-                .placeholder_text("Search account, persona, SteamID64, or notes...")
-                .text(&app.history_ui.search)
-                .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistorySearchChanged(v.to_string())))
-                .grid_column(0),
-            ComboBox::new()
-                .items_source(group_labels)
-                .selected_index(Some(app.history_ui.group_filter_idx))
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .on_selection_changed(ctx.callback(|i: Option<usize>| Msg::HistoryGroupFilterChanged(i.unwrap_or(0))))
-                .grid_column(1),
-            Button::new()
-                .on_click(ctx.message(Msg::HistoryOpenGroups))
-                .content(icon_button("\u{E8B7}", "Groups"))
-                .grid_column(2),
-            Button::new()
-                .on_click(ctx.message(Msg::HistorySelectAllFiltered))
-                .content("Select All")
-                .grid_column(3),
-            Button::new()
-                .on_click(ctx.message(Msg::HistoryRequestClearInvalid))
-                .is_enabled(!app.busy && !app.history.is_empty())
-                .content("Clear Invalid")
-                .grid_column(4),
-            Button::new()
-                .on_click(ctx.message(Msg::HistoryRequestClearAll))
-                .is_enabled(!app.busy && !app.history.is_empty())
-                .content(icon_button("\u{E74D}", "Clear All"))
-                .grid_column(5),
-        ));
+    let toolbar = card(
+        StackPanel::new().spacing(10.0).children((
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Pixel(190.0), GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBox::new()
+                        .placeholder_text(t("History_Search_Placeholder"))
+                        .text(&app.history_ui.search)
+                        .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistorySearchChanged(v.to_string())))
+                        .grid_column(0),
+                    ComboBox::new()
+                        .items_source(group_labels)
+                        .selected_index(Some(app.history_ui.group_filter_idx))
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .on_selection_changed(ctx.callback(|i: Option<usize>| Msg::HistoryGroupFilterChanged(i.unwrap_or(0))))
+                        .grid_column(1),
+                    Button::new()
+                        .on_click(ctx.message(Msg::HistoryOpenGroups))
+                        .content(icon_button("\u{E8B7}", &t("History_Groups")))
+                        .grid_column(2),
+                )),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .on_click(ctx.message(Msg::HistorySelectAllFiltered))
+                        .content(icon_button("\u{E8FB}", &t("History_SelectAll_Button"))),
+                    Button::new()
+                        .on_click(ctx.message(Msg::HistoryRequestClearInvalid))
+                        .is_enabled(!app.busy && !app.history.is_empty())
+                        .content(icon_button("\u{E721}", &t("History_ClearInvalid_Button"))),
+                    Button::new()
+                        .on_click(ctx.message(Msg::HistoryRequestClearAll))
+                        .is_enabled(!app.busy && !app.history.is_empty())
+                        .content(icon_button("\u{E74D}", &t("History_ClearAll"))),
+                )),
+        )),
+    );
 
     let filters_expander = Expander::new()
-        .header(TextBlock::new().text("Advanced Filters (VAC, Region, Premier Score)"))
+        .header(TextBlock::new().text(t("History_AdvancedFilters")))
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .content(
             StackPanel::new().spacing(10.0).children((
@@ -93,22 +99,31 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     .column_spacing(10.0)
                     .children((
                         ComboBox::new()
-                            .header("VAC Status")
-                            .items_source(["All", "Clean", "Banned", "Unknown"])
+                            .header(t("History_Detail_Label_Vac"))
+                            .items_source([
+                                t("History_Filter_All"), t("History_Filter_Clean"),
+                                t("History_Filter_Banned"), t("History_Filter_Unknown"),
+                            ])
                             .selected_index(Some(app.history_ui.vac_idx))
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .on_selection_changed(ctx.callback(|i: Option<usize>| Msg::HistoryVacFilter(i.unwrap_or(0))))
                             .grid_column(0),
                         ComboBox::new()
-                            .header("Region")
-                            .items_source(["All", "CS2 China", "Global", "Unknown"])
+                            .header(t("History_Filter_Region"))
+                            .items_source([
+                                t("History_Filter_All"), t("History_Filter_China"),
+                                t("History_Filter_Global"), t("History_Filter_Unknown"),
+                            ])
                             .selected_index(Some(app.history_ui.china_idx))
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .on_selection_changed(ctx.callback(|i: Option<usize>| Msg::HistoryChinaFilter(i.unwrap_or(0))))
                             .grid_column(1),
                         ComboBox::new()
-                            .header("Score Status")
-                            .items_source(["All", "Has Score", "No Score", "Unknown"])
+                            .header(t("History_Filter_ScoreStatus"))
+                            .items_source([
+                                t("History_Filter_All"), t("History_Filter_HasScore"),
+                                t("History_Filter_NoScore"), t("History_Filter_Unknown"),
+                            ])
                             .selected_index(Some(app.history_ui.score_idx))
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .on_selection_changed(ctx.callback(|i: Option<usize>| Msg::HistoryScoreFilter(i.unwrap_or(0))))
@@ -119,13 +134,13 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     .column_spacing(10.0)
                     .children((
                         TextBox::new()
-                            .header("Min Premier")
+                            .header(t("History_Filter_MinPremier"))
                             .placeholder_text("0")
                             .text(&app.history_ui.min_score)
                             .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistoryMinScore(v.to_string())))
                             .grid_column(0),
                         TextBox::new()
-                            .header("Max Premier")
+                            .header(t("History_Filter_MaxPremier"))
                             .placeholder_text("35000")
                             .text(&app.history_ui.max_score)
                             .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistoryMaxScore(v.to_string())))
@@ -133,7 +148,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                         Button::new()
                             .vertical_alignment(VerticalAlignment::Bottom)
                             .on_click(ctx.message(Msg::HistoryResetFilters))
-                            .content("Reset Filters")
+                            .content(t("History_Filter_Reset"))
                             .grid_column(2),
                     )),
             )),
@@ -144,7 +159,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let batch_bar: View = if !app.history_ui.checked.is_empty() {
         let group_names: Vec<String> = app.groups.iter().map(|g| g.name.clone()).collect();
         let group_picker = if group_names.is_empty() {
-            View::from(caption("No groups yet"))
+            View::from(caption(&t("History_Batch_NoGroups")))
         } else {
             let idx = app.history_ui.group_assign_idx.min(group_names.len() - 1);
             View::from(
@@ -160,37 +175,44 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         let assign_idx = app.history_ui.group_assign_idx.min(app.groups.len().saturating_sub(1));
         let can_assign = !app.groups.is_empty();
         compact_card(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    TextBlock::new()
-                        .text(format!("{} selected", app.history_ui.checked.len()))
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    Button::new()
-                        .on_click(ctx.message(Msg::HistoryClearSelection))
-                        .content("Clear"),
-                    Button::new()
-                        .on_click(ctx.message(Msg::HistoryQueryChecked))
-                        .is_enabled(!app.busy)
-                        .content("Query Selected"),
-                    Button::new()
-                        .on_click(ctx.message(Msg::HistoryExportChecked))
-                        .content(icon_button("\u{E8C8}", "Export")),
-                    Button::new()
-                        .on_click(ctx.message(Msg::HistoryRequestDeleteChecked))
-                        .content(icon_button("\u{E74D}", "Delete")),
-                    group_picker,
-                    Button::new()
-                        .is_enabled(can_assign)
-                        .on_click(ctx.message(Msg::HistorySetGroup(assign_idx, true)))
-                        .content("Add to Group"),
-                    Button::new()
-                        .is_enabled(can_assign)
-                        .on_click(ctx.message(Msg::HistorySetGroup(assign_idx, false)))
-                        .content("Remove from Group"),
-                )),
+            StackPanel::new().spacing(8.0).children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text(tf("Common_Selected_Format", &[app.history_ui.checked.len().to_string()]))
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Button::new()
+                            .on_click(ctx.message(Msg::HistoryClearSelection))
+                            .content(t("History_Button_Clear")),
+                        Button::new()
+                            .on_click(ctx.message(Msg::HistoryQueryChecked))
+                            .is_enabled(!app.busy)
+                            .content(t("History_Batch_QuerySelected")),
+                        Button::new()
+                            .on_click(ctx.message(Msg::HistoryExportChecked))
+                            .content(icon_button("\u{E8C8}", &t("History_Button_Export"))),
+                        Button::new()
+                            .on_click(ctx.message(Msg::HistoryRequestDeleteChecked))
+                            .content(icon_button("\u{E74D}", &t("History_Button_Delete"))),
+                    )),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        group_picker,
+                        Button::new()
+                            .is_enabled(can_assign)
+                            .on_click(ctx.message(Msg::HistorySetGroup(assign_idx, true)))
+                            .content(t("History_Batch_AddToGroup")),
+                        Button::new()
+                            .is_enabled(can_assign)
+                            .on_click(ctx.message(Msg::HistorySetGroup(assign_idx, false)))
+                            .content(t("History_Batch_RemoveFromGroup")),
+                    )),
+            )),
         )
         .into()
     } else {
@@ -198,15 +220,12 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     };
 
     let list_view: View = if filtered.is_empty() {
-        empty_state(
-            "\u{E77B}",
-            if app.history.is_empty() {
-                "No accounts in history yet"
-            } else {
-                "No accounts match your filters"
-            },
-            "Sign in with an EYA token, import from clipboard, or batch import white accounts.",
-        )
+        let empty_title = if app.history.is_empty() {
+            t("History_Empty_None")
+        } else {
+            t("History_Empty_NoMatch")
+        };
+        empty_state("\u{E77B}", &empty_title, &t("History_Empty_Hint"))
     } else {
         let mut rows: Vec<View> = Vec::with_capacity(filtered.len());
         for idx in &filtered {
@@ -234,11 +253,11 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
             }
             match item.gc_vac_banned {
                 Some(true) => badges.push(badge("VAC BANNED", ACCENT_DANGER).into()),
-                Some(false) => badges.push(badge("Clean", ACCENT_SUCCESS).into()),
+                Some(false) => badges.push(badge(&t("History_Badge_Clean"), ACCENT_SUCCESS).into()),
                 None => {}
             }
             if item.cs2_is_china == Some(true) {
-                badges.push(badge("China", ACCENT_WARNING).into());
+                badges.push(badge(&t("History_Badge_China"), ACCENT_WARNING).into());
             }
             if let Some(rem) = item.remaining_cooldown_seconds() {
                 if rem > 0 {
@@ -295,15 +314,15 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                                 .is_enabled(!app.busy)
                                 .on_click(ctx.message(Msg::HistoryQuickLogin(k_login)))
                                 .content(FontIcon::new().glyph("\u{E768}").font_size(13.5))
-                                .tooltip("Quick login"),
+                                .tooltip(t("History_Tip_QuickLogin")),
                             Button::new()
-                                .on_click(ctx.message(Msg::CopyText(export_line, "Account token copied")))
+                                .on_click(ctx.message(Msg::CopyText(export_line, t("History_Copied"))))
                                 .content(FontIcon::new().glyph("\u{E8C8}").font_size(13.5))
-                                .tooltip("Copy account----token"),
+                                .tooltip(t("History_Tip_Copy")),
                             Button::new()
                                 .on_click(ctx.message(Msg::HistoryRequestDeleteOne(k_del)))
                                 .content(FontIcon::new().glyph("\u{E74D}").font_size(13.5).foreground(ACCENT_DANGER))
-                                .tooltip("Delete"),
+                                .tooltip(t("History_Tip_Delete")),
                         )),
                 ));
 
@@ -315,27 +334,20 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let detail_panel = build_detail_panel(app, ctx);
 
     let split = Grid::new()
-        .columns([GridLength::Star(1.65), GridLength::Pixel(340.0)])
+        .columns([GridLength::Star(1.65), GridLength::Pixel(320.0)])
         .column_spacing(16.0)
         .children((
             StackPanel::new().spacing(10.0).grid_column(0).children((batch_bar, list_view)),
             Border::new().grid_column(1).content(detail_panel),
         ));
 
-    Border::new()
-        .padding(Thickness::uniform(24.0))
-        .content(
-            StackPanel::new()
-                .spacing(14.0)
-                .children((
-                    header,
-                    toolbar,
-                    filters_expander,
-                    caption(&format!("Showing {} of {} account(s)", filtered.len(), app.history.len())),
-                    split,
-                )),
-        )
-        .into()
+    page_container((
+        header,
+        toolbar,
+        filters_expander,
+        caption(&tf("History_Showing_Format", &[filtered.len().to_string(), app.history.len().to_string()])),
+        split,
+    ))
 }
 
 fn cooldown_row(item: &crate::models::SteamAccountHistoryItem) -> Grid {
@@ -354,10 +366,10 @@ fn cooldown_row(item: &crate::models::SteamAccountHistoryItem) -> Grid {
 
 fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let Some(sel_key) = app.history_ui.selected_key.as_deref() else {
-        return card(caption("Select an account to view details, edit notes, or load into Login.")).into();
+        return card(caption(&t("History_Detail_SelectHint"))).into();
     };
     let Some(item) = app.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(sel_key)) else {
-        return card(caption("Select an account to view details.")).into();
+        return card(caption(&t("History_Detail_SelectHint"))).into();
     };
 
     let name = item.persona_name.as_deref().unwrap_or(&item.account_name);
@@ -375,19 +387,19 @@ fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
                 .font_weight(FontWeight::SEMI_BOLD)
                 .horizontal_alignment(HorizontalAlignment::Center),
             Border::new().height(1.0).background(ThemeBrush::CardStroke),
-            kv_row("Account", &item.account_name, None),
-            kv_row("SteamID64", &item.steam_id, None),
-            kv_row("Last Login", &format_date_time(item.last_login_at), None),
-            kv_row("CS Level", &format_player_level_text(item.cs_player_level, "—"), None),
-            kv_row("VAC", &format_gc_vac_text(item.gc_vac_banned.map(|b| if b { 1 } else { 0 }), "—"), match item.gc_vac_banned {
+            kv_row(&t("History_Detail_Label_Account"), &item.account_name, None),
+            kv_row(&t("History_Detail_Label_SteamId"), &item.steam_id, None),
+            kv_row(&t("History_Detail_Label_LastLogin"), &format_date_time(item.last_login_at), None),
+            kv_row(&t("History_Detail_Label_CsLevel"), &format_player_level_text(item.cs_player_level, "—"), None),
+            kv_row(&t("History_Detail_Label_Vac"), &format_gc_vac_text(item.gc_vac_banned.map(|b| if b { 1 } else { 0 }), "—"), match item.gc_vac_banned {
                 Some(true) => Some(ACCENT_DANGER),
                 Some(false) => Some(ACCENT_SUCCESS),
                 None => None,
             }),
             cooldown_row(item),
             TextBox::new()
-                .header("Note")
-                .placeholder_text("Add a private note for this account...")
+                .header(t("History_Detail_Label_Note"))
+                .placeholder_text(t("History_Detail_NotePlaceholder"))
                 .text(&app.history_ui.note_draft)
                 .accepts_return(true)
                 .text_wrapping(TextWrapping::Wrap)
@@ -396,7 +408,7 @@ fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
             Button::new()
                 .on_click(ctx.message(Msg::HistorySaveNote))
                 .horizontal_alignment(HorizontalAlignment::Stretch)
-                .content(icon_button("\u{E74E}", "Save Note")),
+                .content(icon_button("\u{E74E}", &t("History_Detail_SaveNote"))),
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
                 .column_spacing(8.0)
@@ -405,13 +417,13 @@ fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
                         .on_click(ctx.message(Msg::HistoryQuerySingle(k_query)))
                         .is_enabled(!app.busy)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .content("Query")
+                        .content(t("History_Detail_Query"))
                         .grid_column(0),
                     Button::new()
                         .style(ButtonStyle::Accent)
                         .on_click(ctx.message(Msg::HistoryLoadIntoLogin(k_load)))
                         .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .content("Load Login")
+                        .content(t("History_Detail_LoadLogin"))
                         .grid_column(1),
                 )),
         )),

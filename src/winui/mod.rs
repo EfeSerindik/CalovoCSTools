@@ -15,6 +15,7 @@ pub mod login;
 pub mod personalization;
 pub mod settings;
 pub mod style;
+pub mod updates;
 
 use crate::account_history::{get_account_key, AccountHistoryService};
 use crate::backend::{
@@ -27,7 +28,7 @@ use crate::credentials::{
 use crate::cs2::{CsLoadoutService, CsPremierScoreService};
 use crate::cs2_cloud::Cs2CloudService;
 use crate::csweapon::by_def;
-use crate::i18n::{available_languages, initialize as init_i18n, is_current_language, set_language, t};
+use crate::i18n::{available_languages, initialize as init_i18n, set_language, t, tf};
 use crate::license::{default_servers, SteamLicenseClient};
 use crate::models::{
     AccountGroup, AccountImportEntry, AppSettings, CachedSteamLoginAccount, CsLoadoutPreset,
@@ -66,6 +67,7 @@ pub enum Page {
     Loadout,
     Personalization,
     Settings,
+    Updates,
     About,
 }
 
@@ -79,6 +81,7 @@ impl Page {
             Page::Loadout => "loadout",
             Page::Personalization => "personalization",
             Page::Settings => "settings",
+            Page::Updates => "updates",
             Page::About => "about",
         }
     }
@@ -91,6 +94,7 @@ impl Page {
             "loadout" => Page::Loadout,
             "personalization" => Page::Personalization,
             "settings" => Page::Settings,
+            "updates" => Page::Updates,
             "about" => Page::About,
             _ => Page::Login,
         }
@@ -334,7 +338,7 @@ pub enum Msg {
     OpenUrl(String),
     OpenFolder(PathBuf),
     RevealFile(PathBuf),
-    CopyText(String, &'static str),
+    CopyText(String, String),
     Noop,
 
     // Confirm & Guard dialogs
@@ -693,11 +697,7 @@ impl Component for CalovoWinUi {
 
             // Login
             Msg::SetLoginMode(m) => {
-                self.login.mode = if m == LoginMode::Auto && is_current_language("en") {
-                    LoginMode::Manual
-                } else {
-                    m
-                };
+                self.login.mode = m;
             }
             Msg::LoginAccountChanged(v) => self.login.account_name = v,
             Msg::LoginTokenChanged(v) => self.login.eya_token = v,
@@ -987,7 +987,7 @@ impl Component for CalovoWinUi {
             Msg::CreatorCopyPassword(id) => {
                 if let Some(a) = self.creator.vault_accounts.iter().find(|x| x.id == id) {
                     match a.decrypt_password() {
-                        Ok(pw) => self.update(Msg::CopyText(pw, "Password copied to clipboard."), ctx),
+                        Ok(pw) => self.update(Msg::CopyText(pw, "Password copied to clipboard.".to_string()), ctx),
                         Err(e) => self.show_banner(e, InfoSeverity::Error, ctx),
                     }
                 }
@@ -1004,8 +1004,8 @@ impl Component for CalovoWinUi {
             }
             Msg::CreatorRequestDelete(id) => {
                 self.confirm = Some((
-                    "Delete Saved Account".into(),
-                    "Remove this account from the encrypted vault? This cannot be undone.".into(),
+                    t("Dialog_DeleteCreator_Title"),
+                    t("Dialog_DeleteCreator_Body"),
                     ConfirmAction::DeleteCreatorAccount(id),
                 ));
             }
@@ -1132,21 +1132,21 @@ impl Component for CalovoWinUi {
                     .map(|i| format!("{}----{}", i.account_name, i.eya_token))
                     .collect();
                 if !lines.is_empty() {
-                    self.update(Msg::CopyText(lines.join("\n"), "Selected accounts copied to clipboard."), ctx);
+                    self.update(Msg::CopyText(lines.join("\n"), "Selected accounts copied to clipboard.".to_string()), ctx);
                 }
             }
             Msg::HistoryRequestDeleteOne(k) => {
                 self.confirm = Some((
-                    "Delete Account".into(),
-                    "Delete this account from history?".into(),
+                    t("Dialog_DeleteHistory_Title"),
+                    t("Dialog_DeleteHistory_Body"),
                     ConfirmAction::DeleteHistoryKeys(vec![k]),
                 ));
             }
             Msg::HistoryRequestDeleteChecked => {
                 let keys: Vec<String> = self.history_ui.checked.iter().cloned().collect();
                 self.confirm = Some((
-                    "Delete Selected Accounts".into(),
-                    format!("Delete {} selected account(s) from history?", keys.len()),
+                    t("Dialog_DeleteHistoryMany_Title"),
+                    tf("Dialog_DeleteHistoryMany_Body_Format", &[keys.len().to_string()]),
                     ConfirmAction::DeleteHistoryKeys(keys),
                 ));
             }
@@ -1184,8 +1184,8 @@ impl Component for CalovoWinUi {
             }
             Msg::HistoryRequestClearAll => {
                 self.confirm = Some((
-                    "Clear All History".into(),
-                    "Delete ALL accounts from history? This cannot be undone.".into(),
+                    t("Dialog_ClearHistory_Title"),
+                    t("Dialog_ClearHistory_Body"),
                     ConfirmAction::ClearAllHistory,
                 ));
             }
@@ -1283,8 +1283,8 @@ impl Component for CalovoWinUi {
             }
             Msg::HistoryRequestDeleteGroup(id) => {
                 self.confirm = Some((
-                    "Delete Group".into(),
-                    "Remove this group? Accounts inside will not be deleted.".into(),
+                    t("Dialog_DeleteGroup_Title"),
+                    t("Dialog_DeleteGroup_Body"),
                     ConfirmAction::DeleteGroup(id),
                 ));
             }
@@ -1355,23 +1355,23 @@ impl Component for CalovoWinUi {
             }
             Msg::CachedRequestDeleteOne(k) => {
                 self.confirm = Some((
-                    "Delete Cached Account".into(),
-                    "Remove this cached account entry?".into(),
+                    t("Dialog_DeleteCached_Title"),
+                    t("Dialog_DeleteCached_Body"),
                     ConfirmAction::DeleteCachedKeys(vec![k]),
                 ));
             }
             Msg::RequestDeleteCheckedCached => {
                 let keys: Vec<String> = self.cached_ui.checked.iter().cloned().collect();
                 self.confirm = Some((
-                    "Delete Selected".into(),
-                    format!("Remove {} cached account(s)?", keys.len()),
+                    t("Dialog_DeleteCachedMany_Title"),
+                    tf("Dialog_DeleteCachedMany_Body_Format", &[keys.len().to_string()]),
                     ConfirmAction::DeleteCachedKeys(keys),
                 ));
             }
             Msg::RequestClearCached => {
                 self.confirm = Some((
-                    "Clear Cached Accounts".into(),
-                    "Remove all cached account entries?".into(),
+                    t("Dialog_ClearCached_Title"),
+                    t("Dialog_ClearCached_Body"),
                     ConfirmAction::ClearAllCached,
                 ));
             }
@@ -1599,14 +1599,22 @@ impl Component for CalovoWinUi {
                 }
             }
             Msg::RequestDownloadUpdate => {
-                if let Some(info) = &self.update.latest {
-                    if info.artifact_url.is_some() {
+                let ready = self.update.latest.as_ref().is_some_and(|i| i.is_update_available && i.artifact_url.is_some());
+                if ready {
+                    if let Some(info) = &self.update.latest {
                         self.confirm = Some((
-                            "Download & Install Update".into(),
-                            format!("Download v{} installer and launch it when complete?", info.latest_version),
+                            t("Updates_ConfirmTitle"),
+                            tf("Updates_ConfirmBody_Format", &[info.latest_version.clone()]),
                             ConfirmAction::DownloadUpdate,
                         ));
                     }
+                } else if !self.update.checking && !self.update.downloading {
+                    self.update.checking = true;
+                    self.update.error = None;
+                    ctx.spawn_background(|_| {
+                        let res = block_on(GitHubUpdateService::new().check_latest_async()).map_err(|e| e.to_string());
+                        Msg::UpdateCheckDone(res)
+                    });
                 }
             }
             Msg::CancelUpdateDownload => {
@@ -1633,7 +1641,6 @@ impl Component for CalovoWinUi {
     fn view(&self, _input: &(), ctx: &mut ViewContext<Self>) -> View {
         let title_bar = TitleBar::new()
             .title("Calovo CS Tools")
-            .subtitle(&format!("WinUI 3  •  v{CURRENT_VERSION}"))
             .icon(Icon::image_data(EncodedImage::from_static(include_bytes!(
                 "../../assets/Logo.png"
             ))))
@@ -1647,7 +1654,7 @@ impl Component for CalovoWinUi {
                 .is_selected(self.page == Page::Login),
             NavigationViewItem::new()
                 .tag(Page::Creator.tag())
-                .content("Account Creator")
+                .content(t("Nav_AccountCreator"))
                 .icon(Icon::font("\u{E8FA}"))
                 .is_selected(self.page == Page::Creator),
             NavigationViewItem::new()
@@ -1672,6 +1679,7 @@ impl Component for CalovoWinUi {
                 .is_selected(self.page == Page::Personalization),
         );
 
+        let update_badge = self.update.latest.as_ref().is_some_and(|i| i.is_update_available);
         let footer_items = (
             NavigationViewItem::new()
                 .tag(Page::Settings.tag())
@@ -1679,12 +1687,17 @@ impl Component for CalovoWinUi {
                 .icon(Icon::font("\u{E713}"))
                 .is_selected(self.page == Page::Settings),
             NavigationViewItem::new()
-                .tag(Page::About.tag())
-                .content(if self.update.latest.as_ref().is_some_and(|i| i.is_update_available) {
-                    format!("{} •", t("Nav_About"))
+                .tag(Page::Updates.tag())
+                .content(if update_badge {
+                    format!("{} •", t("Nav_Updates"))
                 } else {
-                    t("Nav_About")
+                    t("Nav_Updates")
                 })
+                .icon(Icon::font("\u{E896}"))
+                .is_selected(self.page == Page::Updates),
+            NavigationViewItem::new()
+                .tag(Page::About.tag())
+                .content(t("Nav_About"))
                 .icon(Icon::font("\u{E946}"))
                 .is_selected(self.page == Page::About),
         );
@@ -1697,6 +1710,7 @@ impl Component for CalovoWinUi {
             Page::Loadout => loadout::view(self, ctx),
             Page::Personalization => personalization::view(self, ctx),
             Page::Settings => settings::view(self, ctx),
+            Page::Updates => updates::view(self, ctx),
             Page::About => about::view(self, ctx),
         };
 
@@ -1932,8 +1946,12 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
                 .is_open(true)
                 .title(title)
                 .content(TextBlock::new().text(body).text_wrapping(TextWrapping::Wrap))
-                .primary_button_text("Confirm")
-                .close_button_text("Cancel")
+                .primary_button_text(if matches!(app.confirm.as_ref().map(|c| &c.2), Some(ConfirmAction::DownloadUpdate)) {
+                    t("Updates_ConfirmPrimary")
+                } else {
+                    t("Dialog_Confirm")
+                })
+                .close_button_text(t("Common_Cancel"))
                 .on_closed(ctx.callback(|r: ContentDialogResult| {
                     if r == ContentDialogResult::Primary { Msg::ConfirmAccept } else { Msg::ConfirmCancel }
                 })),
@@ -1949,13 +1967,13 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
                     StackPanel::new().spacing(10.0).children((
                         TextBlock::new().text(&g.message).text_wrapping(TextWrapping::Wrap),
                         TextBox::new()
-                            .placeholder_text("Steam Guard code")
+                            .placeholder_text(t("Shell_GuardPlaceholder"))
                             .text(&g.code)
                             .on_text_changed(ctx.callback(|v: Rc<str>| Msg::GuardCodeChanged(v.to_string()))),
                     )),
                 )
-                .primary_button_text("Submit")
-                .close_button_text("Cancel")
+                .primary_button_text(t("Common_Submit"))
+                .close_button_text(t("Common_Cancel"))
                 .on_closed(ctx.callback(|r: ContentDialogResult| {
                     if r == ContentDialogResult::Primary { Msg::GuardSubmit } else { Msg::GuardCancel }
                 })),
@@ -1969,8 +1987,8 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
                 caption(&format!(
                     "{}  •  {}  •  {}",
                     e.account_name,
-                    if e.token_is_valid { "Valid JWT" } else { "Invalid" },
-                    if e.already_exists { "Exists" } else { "New" }
+                    if e.token_is_valid { t("History_Import_Valid") } else { t("History_Import_Invalid") },
+                    if e.already_exists { t("History_Import_Exists") } else { t("History_Import_New") }
                 ))
                 .into(),
             );
@@ -1978,18 +1996,18 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
         return Some(
             ContentDialog::new()
                 .is_open(true)
-                .title(format!("Import from Clipboard ({} entries)", app.history_ui.import_entries.len()))
+                .title(tf("History_Import_Title_Format", &[app.history_ui.import_entries.len().to_string()]))
                 .content(
                     ScrollViewer::new()
                         .max_height(280.0)
                         .content(StackPanel::new().spacing(4.0).children(if rows.is_empty() {
-                            vec![View::from(caption("No account----token entries detected in clipboard."))]
+                            vec![View::from(caption(&t("History_Import_Empty")))]
                         } else {
                             rows
                         })),
                 )
-                .primary_button_text("Import")
-                .close_button_text("Cancel")
+                .primary_button_text(t("History_Button_Import"))
+                .close_button_text(t("Common_Cancel"))
                 .on_closed(ctx.callback(|r: ContentDialogResult| {
                     if r == ContentDialogResult::Primary { Msg::HistoryConfirmImport } else { Msg::HistoryCloseImport }
                 })),
@@ -2000,12 +2018,12 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
         return Some(
             ContentDialog::new()
                 .is_open(true)
-                .title("Batch White-Account Import")
+                .title(t("History_WhiteImport_Title"))
                 .content(
                     StackPanel::new().spacing(8.0).children((
-                        caption("One account per line: user----pass[----shared_secret]"),
+                        caption(&t("History_WhiteImport_Hint")),
                         TextBox::new()
-                            .placeholder_text("alice----password123\nbob----password456----BASE64SECRET")
+                            .placeholder_text(t("History_WhiteImport_Placeholder"))
                             .text(&app.history_ui.white_text)
                             .accepts_return(true)
                             .text_wrapping(TextWrapping::Wrap)
@@ -2013,8 +2031,8 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
                             .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistoryWhiteTextChanged(v.to_string()))),
                     )),
                 )
-                .primary_button_text("Import")
-                .close_button_text("Cancel")
+                .primary_button_text(t("History_Button_Import"))
+                .close_button_text(t("Common_Cancel"))
                 .on_closed(ctx.callback(|r: ContentDialogResult| {
                     if r == ContentDialogResult::Primary { Msg::HistoryConfirmWhiteImport } else { Msg::HistoryCloseWhiteImport }
                 })),
@@ -2044,7 +2062,7 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
         return Some(
             ContentDialog::new()
                 .is_open(true)
-                .title("Manage Groups")
+                .title(t("History_Groups_Title"))
                 .content(
                     StackPanel::new().spacing(10.0).children((
                         Grid::new()
@@ -2052,20 +2070,20 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
                             .column_spacing(8.0)
                             .children((
                                 TextBox::new()
-                                    .placeholder_text("New group name")
+                                    .placeholder_text(t("History_Groups_NewPlaceholder"))
                                     .text(&app.history_ui.new_group_name)
                                     .on_text_changed(ctx.callback(|v: Rc<str>| Msg::HistoryNewGroupChanged(v.to_string())))
                                     .grid_column(0),
                                 Button::new()
                                     .style(ButtonStyle::Accent)
                                     .on_click(ctx.message(Msg::HistoryCreateGroup))
-                                    .content("Add")
+                                    .content(t("History_Groups_Add"))
                                     .grid_column(1),
                             )),
                         StackPanel::new().spacing(6.0).children(items),
                     )),
                 )
-                .close_button_text("Close")
+                .close_button_text(t("Common_Close"))
                 .on_closed(ctx.callback(|_: ContentDialogResult| Msg::HistoryCloseGroups)),
         );
     }
