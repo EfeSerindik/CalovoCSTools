@@ -1,0 +1,50 @@
+[package]
+name = "calovo"
+version = "0.1.0"
+edition = "2021"
+description = "Calovo CS Tools - Steam account manager and CS2 toolkit with EYA token login, CS2 utilities, cloud sync and VACnet diagnostics"
+license = "MIT"
+
+[lib]
+name = "calovo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "calovo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+arboard = "3"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hex = "0.4"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
+indexmap = { version = "2", features = ["serde"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "multipart", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "process", "io-util"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+uuid = { version = "1", features = ["v4"] }
+winreg = "0.55"
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+windows-reactor = "0.101"
+
+[dev-dependencies]
+resvg = { version = "0.45", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

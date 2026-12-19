@@ -1,0 +1,26 @@
+# Build output
+/target
+/release.zip
+*.pdb
+
+# Local tooling and IDE files
+.freebuff/
+.claude/
+.vs/
+*.user
+*.suo
+
+# Windows build artifacts
+bin/
+obj/
+**/bin/
+**/obj/
+
+# Temporary folders and logs
+node_modules_temp/
+artifacts/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
