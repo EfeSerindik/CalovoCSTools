@@ -145,7 +145,7 @@ pub struct SteamAccountHistoryItem {
     #[serde(default)]
     pub steam_id: String,
     #[serde(default)]
-    pub eya_token: String,
+    pub steam_token: String,
     #[serde(default)]
     pub persona_name: Option<String>,
     #[serde(default)]
@@ -199,7 +199,7 @@ impl Default for SteamAccountHistoryItem {
         Self {
             account_name: String::new(),
             steam_id: String::new(),
-            eya_token: String::new(),
+            steam_token: String::new(),
             persona_name: None,
             avatar_url: None,
             avatar_path: None,
@@ -453,7 +453,7 @@ pub struct AccountImportEntry {
     #[serde(default)]
     pub account_name: String,
     #[serde(default)]
-    pub eya_token: String,
+    pub steam_token: String,
     #[serde(default)]
     pub steam_id: String,
     #[serde(default)]

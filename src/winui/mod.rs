@@ -120,7 +120,7 @@ pub enum LoginMode {
 pub struct LoginState {
     pub mode: LoginMode,
     pub account_name: String,
-    pub eya_token: String,
+    pub steam_token: String,
     pub cred_account: String,
     pub cred_password: String,
     pub license_key: String,
@@ -276,7 +276,7 @@ impl CalovoWinUi {
     pub fn effective_login_token(&self) -> &str {
         match self.login.mode {
             LoginMode::Auto => &self.login.resolved_token,
-            _ => &self.login.eya_token,
+            _ => &self.login.steam_token,
         }
     }
 
@@ -373,8 +373,8 @@ pub enum Msg {
     SetLoginMode(LoginMode),
     LoginAccountChanged(String),
     LoginTokenChanged(String),
-    PasteEyaToken,
-    ClearEyaToken,
+    PasteToken,
+    ClearToken,
     CredAccountChanged(String),
     CredPasswordChanged(String),
     LicenseKeyChanged(String),
@@ -619,7 +619,7 @@ impl Component for CalovoWinUi {
             login: LoginState {
                 mode: LoginMode::Manual,
                 account_name: String::new(),
-                eya_token: String::new(),
+                steam_token: String::new(),
                 cred_account: String::new(),
                 cred_password: String::new(),
                 license_key: String::new(),
@@ -779,17 +779,17 @@ impl Component for CalovoWinUi {
                 self.login.mode = m;
             }
             Msg::LoginAccountChanged(v) => self.login.account_name = v,
-            Msg::LoginTokenChanged(v) => self.login.eya_token = v,
-            Msg::PasteEyaToken => {
+            Msg::LoginTokenChanged(v) => self.login.steam_token = v,
+            Msg::PasteToken => {
                 match read_from_clipboard() {
                     Ok(t) => {
-                        self.login.eya_token = t.trim().to_string();
-                        self.show_banner("Pasted EYA token from clipboard.", InfoSeverity::Info, ctx);
+                        self.login.steam_token = t.trim().to_string();
+                        self.show_banner("Pasted Steam token from clipboard.", InfoSeverity::Info, ctx);
                     }
                     Err(e) => self.show_banner(format!("Clipboard error: {e}"), InfoSeverity::Error, ctx),
                 }
             }
-            Msg::ClearEyaToken => self.login.eya_token.clear(),
+            Msg::ClearToken => self.login.steam_token.clear(),
             Msg::CredAccountChanged(v) => self.login.cred_account = v,
             Msg::CredPasswordChanged(v) => self.login.cred_password = v,
             Msg::LicenseKeyChanged(v) => self.login.license_key = v,
@@ -826,7 +826,7 @@ impl Component for CalovoWinUi {
                 let account = self.login.account_name.trim().to_string();
                 let token = self.effective_login_token().trim().to_string();
                 if account.is_empty() || token.is_empty() {
-                    self.show_banner("Account name and EYA token are required.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Account name and Steam token are required.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.spawn_login(account, token, ctx);
@@ -858,14 +858,14 @@ impl Component for CalovoWinUi {
                 match res {
                     Ok((acc, steam_id, token)) => {
                         self.login.account_name = acc.clone();
-                        self.login.eya_token = token.clone();
+                        self.login.steam_token = token.clone();
                         self.login.mode = LoginMode::Manual;
                         let expires = inspect_jwt(&token).expires_at;
                         ctx.spawn_background(move |_| {
                             let _ = block_on(AccountHistoryService::new().save_login_async(
                                 &acc, &steam_id, &token, expires, None, None, None,
                             ));
-                            Msg::TaskDone("EYA token fetched and saved to history.".into(), InfoSeverity::Success, true)
+                            Msg::TaskDone("Steam token fetched and saved to history.".into(), InfoSeverity::Success, true)
                         });
                     }
                     Err(e) => self.show_banner(format!("Login failed: {e}"), InfoSeverity::Error, ctx),
@@ -875,7 +875,7 @@ impl Component for CalovoWinUi {
                 let acc = self.login.account_name.trim().to_string();
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load an account with an EYA token first.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load an account with a Steam token first.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.login.querying = true;
@@ -894,7 +894,7 @@ impl Component for CalovoWinUi {
             Msg::ClearWorkshop => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load an EYA token first.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load a Steam token first.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.busy = true;
@@ -909,7 +909,7 @@ impl Component for CalovoWinUi {
             Msg::ApplyLoadout => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load an EYA token first on the Login page.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load a Steam token first on the Login page.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 let jwt = inspect_jwt(&tok);
@@ -934,7 +934,7 @@ impl Component for CalovoWinUi {
             Msg::ApplyPersonalization => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load an EYA token first on the Login page.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load a Steam token first on the Login page.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 let req = SteamProfileApplyRequest {
@@ -1148,7 +1148,7 @@ impl Component for CalovoWinUi {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     self.login.mode = LoginMode::Manual;
                     self.login.account_name = item.account_name.clone();
-                    self.login.eya_token = item.eya_token.clone();
+                    self.login.steam_token = item.steam_token.clone();
                     self.page = Page::Login;
                     self.show_banner(format!("Loaded '{}' into Login.", item.account_name), InfoSeverity::Info, ctx);
                 }
@@ -1156,14 +1156,14 @@ impl Component for CalovoWinUi {
             Msg::HistoryQuickLogin(k) => {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     let acc = item.account_name.clone();
-                    let tok = item.eya_token.clone();
+                    let tok = item.steam_token.clone();
                     self.spawn_login(acc, tok, ctx);
                 }
             }
             Msg::HistoryQuerySingle(k) => {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     let acc = item.account_name.clone();
-                    let tok = item.eya_token.clone();
+                    let tok = item.steam_token.clone();
                     self.busy = true;
                     self.spawn_account_query(acc, tok, ctx);
                 }
@@ -1172,7 +1172,7 @@ impl Component for CalovoWinUi {
                 let items: Vec<(String, String)> = self
                     .history
                     .iter()
-                    .map(|i| (i.account_name.clone(), i.eya_token.clone()))
+                    .map(|i| (i.account_name.clone(), i.steam_token.clone()))
                     .collect();
                 self.spawn_batch_query(items, ctx);
             }
@@ -1182,7 +1182,7 @@ impl Component for CalovoWinUi {
                     .history
                     .iter()
                     .filter(|i| keys.contains(&get_account_key(i).to_lowercase()))
-                    .map(|i| (i.account_name.clone(), i.eya_token.clone()))
+                    .map(|i| (i.account_name.clone(), i.steam_token.clone()))
                     .collect();
                 self.spawn_batch_query(items, ctx);
             }
@@ -1208,7 +1208,7 @@ impl Component for CalovoWinUi {
                     .history
                     .iter()
                     .filter(|i| keys.contains(&get_account_key(i).to_lowercase()))
-                    .map(|i| format!("{}----{}", i.account_name, i.eya_token))
+                    .map(|i| format!("{}----{}", i.account_name, i.steam_token))
                     .collect();
                 if !lines.is_empty() {
                     self.update(Msg::CopyText(lines.join("\n"), "Selected accounts copied to clipboard.".to_string()), ctx);
@@ -1233,7 +1233,7 @@ impl Component for CalovoWinUi {
                 let items: Vec<(String, String)> = self
                     .history
                     .iter()
-                    .map(|i| (get_account_key(i).to_lowercase(), i.eya_token.clone()))
+                    .map(|i| (get_account_key(i).to_lowercase(), i.steam_token.clone()))
                     .collect();
                 self.busy = true;
                 self.show_banner("Checking token validity online...", InfoSeverity::Info, ctx);
@@ -1277,7 +1277,7 @@ impl Component for CalovoWinUi {
                     let exists = self.history.iter().any(|i| i.account_name.eq_ignore_ascii_case(&acc));
                     entries.push(AccountImportEntry {
                         account_name: acc,
-                        eya_token: tok,
+                        steam_token: tok,
                         steam_id: jwt.steam_id.unwrap_or_default(),
                         token_expires_at: jwt.expires_at,
                         token_is_valid: jwt.is_valid,

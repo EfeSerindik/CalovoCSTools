@@ -2,15 +2,15 @@
 
 Calovo CS Tools is a native Windows desktop application for Steam account management and CS2 utilities. It is built with Rust and WinUI 3 (Microsoft `windows-rs` Reactor) and follows Fluent Design. The interface was migrated from React to native WinUI 3 in v0.2.0.
 
-It manages Steam accounts with an **EYA token** (a Steam login credential), so you do not need to type account passwords or handle Steam Guard by hand. Built for the Counter-Strike community by **Yasin Avshar**.
+It manages Steam accounts with a **Steam token** (a Steam login credential), so you do not need to type account passwords or handle Steam Guard by hand. Built for the Counter-Strike community by **Yasin Avshar**.
 
 ## Features
 
 - **Demo Viewer** – native Rust rewrite of the CS2d viewer: open a CS2 `.dem` file for a fast 2D radar replay with round playback, speed control, scoreboard and killfeed, heatmaps (deaths, presence, utility) and grenade trajectories, or load the bundled sample match
-- **Steam Login** – one-click login with an EYA token, username/password login with Steam Guard, or license-key (auto) login
+- **Steam Login** – one-click login with a Steam token, username/password login with Steam Guard, or license-key (auto) login
 - **Steam Account Creation** – email and Steam verification code fields, secure random password generator, random or custom usernames, and a credential vault encrypted with Windows DPAPI
 - **Account History** – search, groups, notes, filters (VAC, region, Premier score), batch actions, import from clipboard, white-account import, CSV-style export
-- **Cached Accounts** – accounts that logged in without an EYA token, with restore and profile refresh
+- **Cached Accounts** – accounts that logged in without a Steam token, with restore and profile refresh
 - **CS2 Loadout** – create and apply loadout presets for T and CT with crisp SVG weapon icons
 - **Profile Personalization** – nickname, real name, bio, and avatar (saved as a 512×512 JPEG)
 - **CS2 Settings Cloud Sync** – copy CS2 settings between accounts via Steam Cloud

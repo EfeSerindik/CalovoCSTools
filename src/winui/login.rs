@@ -1,4 +1,4 @@
-//! Steam Login page (Manual EYA token, Credentials + Guard, and Auto License modes).
+//! Steam Login page (Manual Steam token, Credentials + Guard, and Auto License modes).
 
 use crate::i18n::{t, tf};
 use crate::util::{
@@ -132,28 +132,28 @@ fn manual_form(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     .column_spacing(6.0)
                     .children((
                         TextBlock::new()
-                            .text(t("Login_Field_EyaToken"))
+                            .text(t("Login_Field_Token"))
                             .font_size(13.0)
                             .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(0),
                         Button::new()
-                            .on_click(ctx.message(Msg::PasteEyaToken))
+                            .on_click(ctx.message(Msg::PasteToken))
                             .content(icon_button("\u{E8C8}", &t("Common_Paste")))
                             .grid_column(1),
                         Button::new()
-                            .on_click(ctx.message(Msg::ClearEyaToken))
+                            .on_click(ctx.message(Msg::ClearToken))
                             .content(icon_button("\u{E74D}", &t("Common_Clear")))
                             .grid_column(2),
                     )),
                 TextBox::new()
-                    .placeholder_text(t("Login_Field_EyaToken_Placeholder"))
-                    .text(&app.login.eya_token)
+                    .placeholder_text(t("Login_Field_Token_Placeholder"))
+                    .text(&app.login.steam_token)
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
                     .min_height(132.0)
                     .on_text_changed(ctx.callback(|v: Rc<str>| Msg::LoginTokenChanged(v.to_string()))),
             )),
-            caption(&t("Login_Eya_Hint")),
+            caption(&t("Login_Token_Hint")),
         ))
         .into()
 }

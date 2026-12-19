@@ -574,7 +574,7 @@ struct CachedSteamLoginDocument {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     accounts: Vec<CachedSteamLoginAccount>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
-    eya_accounts: Vec<CachedSteamLoginAccount>,
+    token_accounts: Vec<CachedSteamLoginAccount>,
 }
 
 impl Default for CachedSteamLoginDocument {
@@ -582,7 +582,7 @@ impl Default for CachedSteamLoginDocument {
         Self {
             version: 1,
             accounts: Vec::new(),
-            eya_accounts: Vec::new(),
+            token_accounts: Vec::new(),
         }
     }
 }
@@ -635,7 +635,7 @@ impl SteamLoginCacheService {
         normalize_accounts(self.read_document().accounts)
     }
 
-    pub fn mark_eya_login(&self, account_name: &str, steam_id: &str) {
+    pub fn mark_token_login(&self, account_name: &str, steam_id: &str) {
         let marker = CachedSteamLoginAccount {
             account_name: account_name.trim().to_string(),
             steam_id: steam_id.trim().to_string(),
@@ -648,23 +648,23 @@ impl SteamLoginCacheService {
 
         let _guard = lock_cache_file();
         let mut document = self.read_document();
-        match find_existing_index(&document.eya_accounts, &marker) {
-            None => document.eya_accounts.push(marker),
+        match find_existing_index(&document.token_accounts, &marker) {
+            None => document.token_accounts.push(marker),
             Some(index) => {
-                let existing = &mut document.eya_accounts[index];
+                let existing = &mut document.token_accounts[index];
                 existing.account_name = marker.account_name;
                 existing.steam_id = marker.steam_id;
                 existing.cached_at = marker.cached_at;
             }
         }
-        document.eya_accounts = normalize_accounts(std::mem::take(&mut document.eya_accounts));
+        document.token_accounts = normalize_accounts(std::mem::take(&mut document.token_accounts));
         self.write_document(&document);
     }
 
-    pub fn is_eya_login(&self, account: &CachedSteamLoginAccount) -> bool {
+    pub fn is_token_login(&self, account: &CachedSteamLoginAccount) -> bool {
         let _guard = lock_cache_file();
         let document = self.read_document();
-        find_existing_index(&document.eya_accounts, account).is_some()
+        find_existing_index(&document.token_accounts, account).is_some()
     }
 
     pub fn save_many(&self, accounts: &[CachedSteamLoginAccount]) -> Vec<CachedSteamLoginAccount> {
@@ -878,7 +878,7 @@ impl SteamLoginCacheService {
             let new_document = CachedSteamLoginDocument {
                 version: 1,
                 accounts: Vec::new(),
-                eya_accounts: normalize_accounts(document.eya_accounts),
+                token_accounts: normalize_accounts(document.token_accounts),
             };
             self.write_document(&new_document);
         }
@@ -897,9 +897,27 @@ impl SteamLoginCacheService {
             return CachedSteamLoginDocument::default();
         };
         let text = text.trim_start_matches('\u{feff}');
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
             return CachedSteamLoginDocument::default();
         };
+
+        // Migrate older cache files that used a different key for token-login accounts.
+        if let Some(object) = value.as_object_mut() {
+            if !object.contains_key("tokenAccounts") {
+                let legacy_key = object
+                    .keys()
+                    .find(|key| {
+                        let lower = key.to_ascii_lowercase();
+                        lower != "accounts" && lower.ends_with("accounts")
+                    })
+                    .cloned();
+                if let Some(key) = legacy_key {
+                    if let Some(accounts) = object.remove(&key) {
+                        object.insert("tokenAccounts".to_string(), accounts);
+                    }
+                }
+            }
+        }
 
         if value
             .as_object()
@@ -913,7 +931,7 @@ impl SteamLoginCacheService {
             Ok(legacy) if is_usable_account(&legacy) => CachedSteamLoginDocument {
                 version: 1,
                 accounts: vec![legacy],
-                eya_accounts: Vec::new(),
+                token_accounts: Vec::new(),
             },
             _ => CachedSteamLoginDocument::default(),
         }
@@ -1269,7 +1287,7 @@ impl SteamLoginService {
     pub fn login(
         &self,
         account_name: &str,
-        eya_token: &str,
+        steam_token: &str,
         progress: Option<&dyn Fn(&str)>,
     ) -> Result<LoginResult, String> {
         log_info(format!(
@@ -1281,9 +1299,9 @@ impl SteamLoginService {
 
         let result = (|| -> Result<LoginResult, String> {
             report(progress, &t("Steam_Progress_ValidatingToken"));
-            let token = validate_jwt(eya_token)?;
+            let token = validate_jwt(steam_token)?;
             log_info(format!(
-                "EYA 令牌校验通过：SteamID={} 过期={}",
+                "Steam 令牌校验通过：SteamID={} 过期={}",
                 token.steam_id,
                 token.expires_at.format("%Y-%m-%d %H:%M:%S")
             ));
@@ -1293,7 +1311,7 @@ impl SteamLoginService {
             let mut cached_account_candidates = self.config_service.get_login_accounts(&paths);
 
             report(progress, &t("Steam_Progress_EncryptingToken"));
-            let encrypted_jwt = dpapi_encrypt_to_hex(eya_token, account_name)?;
+            let encrypted_jwt = dpapi_encrypt_to_hex(steam_token, account_name)?;
             let account_crc32 = steam_account_key(account_name);
             log_info(format!(
                 "令牌已加密（{} hex 字符）；ConnectCache key={}",
@@ -1309,7 +1327,7 @@ impl SteamLoginService {
             }
 
             self.login_cache_service
-                .mark_eya_login(account_name, &token.steam_id);
+                .mark_token_login(account_name, &token.steam_id);
             self.cache_login_accounts(
                 &cached_account_candidates,
                 account_name,
@@ -1346,7 +1364,7 @@ impl SteamLoginService {
         self.login_cache_service
             .load_all()
             .into_iter()
-            .filter(|account| !self.is_known_eya_account(account))
+            .filter(|account| !self.is_known_token_account(account))
             .collect()
     }
 
@@ -1449,7 +1467,7 @@ impl SteamLoginService {
             .filter(|account| {
                 !account.account_name.eq_ignore_ascii_case(next_account_name)
                     && !account.steam_id.eq_ignore_ascii_case(next_steam_id)
-                    && !self.is_known_eya_account(account)
+                    && !self.is_known_token_account(account)
             })
             .cloned()
             .collect();
@@ -1460,7 +1478,7 @@ impl SteamLoginService {
 
         let saved = self.login_cache_service.save_many(&filtered);
         log_info(format!(
-            "Cached {} non-EYA Steam account(s) for restore.",
+            "Cached {} regular Steam account(s) for restore.",
             saved.len()
         ));
         self.start_cached_profile_refresh(saved);
@@ -1489,8 +1507,8 @@ impl SteamLoginService {
         }
     }
 
-    fn is_known_eya_account(&self, account: &CachedSteamLoginAccount) -> bool {
-        if self.login_cache_service.is_eya_login(account) {
+    fn is_known_token_account(&self, account: &CachedSteamLoginAccount) -> bool {
+        if self.login_cache_service.is_token_login(account) {
             return true;
         }
         match load_history_account_keys() {

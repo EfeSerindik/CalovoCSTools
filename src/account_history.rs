@@ -240,7 +240,7 @@ fn normalize_accounts(accounts: Vec<SteamAccountHistoryItem>) -> Vec<SteamAccoun
     // sort groups newest-first (stable).
     let mut groups: Vec<(String, SteamAccountHistoryItem)> = Vec::new();
     for account in accounts {
-        if is_blank(&account.account_name) || is_blank(&account.eya_token) {
+        if is_blank(&account.account_name) || is_blank(&account.steam_token) {
             continue;
         }
         let key = lower_account_key(&account);
@@ -308,7 +308,7 @@ fn canonicalize_history_item(value: Value) -> std::result::Result<Value, String>
         let canonical = match lower.as_str() {
             "accountname" => "accountName",
             "steamid" => "steamId",
-            "eyatoken" => "eyaToken",
+            _ if lower.ends_with("token") => "steamToken",
             "personaname" => "personaName",
             "avatarurl" => "avatarUrl",
             "avatarpath" => "avatarPath",
@@ -335,7 +335,7 @@ fn canonicalize_history_item(value: Value) -> std::result::Result<Value, String>
         };
 
         let cleaned = match canonical {
-            "accountName" | "steamId" | "eyaToken" if val.is_null() => Value::String(String::new()),
+            "accountName" | "steamId" | "steamToken" if val.is_null() => Value::String(String::new()),
             "groupIds" => match val {
                 Value::Null => Value::Array(Vec::new()),
                 Value::Array(items) => Value::Array(
@@ -580,7 +580,7 @@ impl AccountHistoryService {
         &self,
         account_name: &str,
         steam_id: &str,
-        eya_token: &str,
+        steam_token: &str,
         token_expires_at: Option<DateTime<Local>>,
     ) -> Option<SteamAccountHistoryItem> {
         let profile = self.try_get_steam_profile(steam_id).await?;
@@ -593,7 +593,7 @@ impl AccountHistoryService {
         Some(SteamAccountHistoryItem {
             account_name: account_name.to_string(),
             steam_id: steam_id.to_string(),
-            eya_token: eya_token.to_string(),
+            steam_token: steam_token.to_string(),
             token_expires_at,
             persona_name: profile.persona_name,
             avatar_url: profile.avatar_url,
@@ -606,7 +606,7 @@ impl AccountHistoryService {
         &self,
         account_name: &str,
         steam_id: &str,
-        eya_token: &str,
+        steam_token: &str,
         token_expires_at: Option<DateTime<Local>>,
         prefetched_persona_name: Option<&str>,
         prefetched_avatar_url: Option<&str>,
@@ -614,13 +614,13 @@ impl AccountHistoryService {
     ) -> Result<()> {
         let account_name = account_name.trim().to_string();
         let steam_id = steam_id.trim().to_string();
-        let eya_token = eya_token.trim().to_string();
+        let steam_token = steam_token.trim().to_string();
 
         if account_name.is_empty() {
             return Err(anyhow!(t("Account_Error_AccountNameEmpty")));
         }
-        if eya_token.is_empty() {
-            return Err(anyhow!(t("Account_Error_EyaTokenEmpty")));
+        if steam_token.is_empty() {
+            return Err(anyhow!(t("Account_Error_TokenEmpty")));
         }
 
         let prefetched_persona_name = prefetched_persona_name.map(|s| s.to_string());
@@ -648,7 +648,7 @@ impl AccountHistoryService {
             let item = &mut document.accounts[index];
             item.account_name = account_name.clone();
             item.steam_id = steam_id.clone();
-            item.eya_token = eya_token.clone();
+            item.steam_token = steam_token.clone();
             item.token_expires_at = token_expires_at;
             item.last_login_at = Local::now();
 
@@ -735,7 +735,7 @@ impl AccountHistoryService {
         &self,
         account_name: &str,
         steam_id: &str,
-        eya_token: &str,
+        steam_token: &str,
         token_expires_at: Option<DateTime<Local>>,
         score: &CsPremierScoreResult,
         jwt_validation: &SteamTokenOnlineValidationResult,
@@ -745,9 +745,9 @@ impl AccountHistoryService {
     ) -> Result<()> {
         let account_name = account_name.trim();
         let steam_id = steam_id.trim();
-        let eya_token = eya_token.trim();
+        let steam_token = steam_token.trim();
 
-        if is_blank(account_name) || is_blank(steam_id) || is_blank(eya_token) {
+        if is_blank(account_name) || is_blank(steam_id) || is_blank(steam_token) {
             return Ok(());
         }
 
@@ -762,7 +762,7 @@ impl AccountHistoryService {
                 let item = SteamAccountHistoryItem {
                     account_name: account_name.to_string(),
                     steam_id: steam_id.to_string(),
-                    eya_token: eya_token.to_string(),
+                    steam_token: steam_token.to_string(),
                     token_expires_at,
                     ..Default::default()
                 };
@@ -774,7 +774,7 @@ impl AccountHistoryService {
         let item = &mut document.accounts[index];
         item.account_name = account_name.to_string();
         item.steam_id = steam_id.to_string();
-        item.eya_token = eya_token.to_string();
+        item.steam_token = steam_token.to_string();
         item.token_expires_at = token_expires_at;
         item.competitive_score = Some(display_text);
         item.account_status = Some(status_text);
@@ -965,8 +965,8 @@ impl AccountHistoryService {
         for entry in entries {
             let account_name = entry.account_name.trim();
             let steam_id = entry.steam_id.trim();
-            let eya_token = entry.eya_token.trim();
-            if is_blank(account_name) || is_blank(eya_token) {
+            let steam_token = entry.steam_token.trim();
+            if is_blank(account_name) || is_blank(steam_token) {
                 continue;
             }
 
@@ -985,7 +985,7 @@ impl AccountHistoryService {
             let item = &mut document.accounts[index];
             item.account_name = account_name.to_string();
             item.steam_id = steam_id.to_string();
-            item.eya_token = eya_token.to_string();
+            item.steam_token = steam_token.to_string();
             item.token_expires_at = entry.token_expires_at;
         }
 
