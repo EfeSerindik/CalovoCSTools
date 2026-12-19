@@ -52,12 +52,6 @@ Account history, cached data, avatars, the encrypted credential vault, and logs 
 
 Use **Open Data Folder** on the Settings page to reach it.
 
-## Security and Compliance
-
-- Created account passwords and verification codes are encrypted at rest with Windows DPAPI (per-user scope).
-- Calovo never bypasses Steam CAPTCHA, email verification, VAC, or any anti-cheat system.
-- VACNet is Valve's server-side system. Calovo does not include any bypass, cheat, or kernel-level workaround.
-
 ## Notes
 
 - Fully close the Steam client before login. If Steam runs as administrator and the app does not, you must close Steam manually.
