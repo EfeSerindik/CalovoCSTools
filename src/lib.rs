@@ -14,7 +14,6 @@ pub mod cm;
 pub mod cs2;
 pub mod cs2_cloud;
 pub mod update;
-pub mod vacnet;
 pub mod steam_creator;
 pub mod backend;
 pub mod winui;

@@ -15,7 +15,6 @@ pub mod login;
 pub mod personalization;
 pub mod settings;
 pub mod style;
-pub mod vacnet;
 
 use crate::account_history::{get_account_key, AccountHistoryService};
 use crate::backend::{
@@ -46,7 +45,6 @@ use crate::update::{
     set_proxy_site, GitHubUpdateService, UpdateInstallerService, CURRENT_VERSION,
 };
 use crate::util::{generate_steam_totp, inspect_jwt, log_info};
-use crate::vacnet::{run_diagnostics, TrackedAccountVac, VacnetReport};
 use crate::workshop::SteamWorkshopService;
 use crate::winui::style::*;
 use chrono::{DateTime, Local};
@@ -67,7 +65,6 @@ pub enum Page {
     CachedAccounts,
     Loadout,
     Personalization,
-    Vacnet,
     Settings,
     About,
 }
@@ -81,7 +78,6 @@ impl Page {
             Page::CachedAccounts => "cached",
             Page::Loadout => "loadout",
             Page::Personalization => "personalization",
-            Page::Vacnet => "vacnet",
             Page::Settings => "settings",
             Page::About => "about",
         }
@@ -94,7 +90,6 @@ impl Page {
             "cached" => Page::CachedAccounts,
             "loadout" => Page::Loadout,
             "personalization" => Page::Personalization,
-            "vacnet" => Page::Vacnet,
             "settings" => Page::Settings,
             "about" => Page::About,
             _ => Page::Login,
@@ -192,11 +187,6 @@ pub struct SettingsUiState {
     pub cs2_pushing: bool,
 }
 
-pub struct VacnetState {
-    pub running: bool,
-    pub report: Option<VacnetReport>,
-}
-
 pub struct UpdateState {
     pub latest: Option<GitHubUpdateInfo>,
     pub checking: bool,
@@ -253,7 +243,7 @@ pub struct CalovoWinUi {
     pub loadout_ui: LoadoutUiState,
     pub personal: PersonalState,
     pub settings_ui: SettingsUiState,
-    pub vacnet: VacnetState,
+    pub cooldown_tick: Option<ComponentTimer>,
     pub update: UpdateState,
 }
 
@@ -308,6 +298,31 @@ impl CalovoWinUi {
 
     fn save_settings(&self) {
         self.settings_service.save(&self.settings);
+    }
+
+    /// Keeps a 1-second timer alive while the selected account's cooldown is counting down.
+    fn ensure_cooldown_tick(&mut self, ctx: &ComponentContext<Self>) {
+        let active = match self.page {
+            Page::History => self
+                .history_ui
+                .selected_key
+                .as_deref()
+                .and_then(|k| self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(k)))
+                .and_then(|i| i.remaining_cooldown_seconds())
+                .is_some_and(|s| s > 0),
+            Page::Login => self
+                .current_login_history_item()
+                .and_then(|i| i.remaining_cooldown_seconds())
+                .is_some_and(|s| s > 0),
+            _ => false,
+        };
+        if active {
+            if self.cooldown_tick.is_none() {
+                self.cooldown_tick = Some(ctx.set_timeout(Duration::from_secs(1), Msg::CooldownTick));
+            }
+        } else {
+            self.cooldown_tick = None;
+        }
     }
 }
 
@@ -447,9 +462,8 @@ pub enum Msg {
     PersonalSaveAvatar,
     PersonalClearAvatar,
 
-    // VACnet
-    RunVacnetDiagnostics,
-    VacnetDone(VacnetReport),
+    // Live cooldown countdown tick
+    CooldownTick,
 
     // Settings
     SetLanguageIdx(usize),
@@ -603,10 +617,7 @@ impl Component for CalovoWinUi {
                 latency_testing: false,
                 cs2_pushing: false,
             },
-            vacnet: VacnetState {
-                running: false,
-                report: None,
-            },
+            cooldown_tick: None,
             update: UpdateState {
                 latest: None,
                 checking: true,
@@ -1474,28 +1485,8 @@ impl Component for CalovoWinUi {
                 let _ = std::fs::remove_file(&self.personal.saved_avatar_path);
             }
 
-            // VACnet
-            Msg::RunVacnetDiagnostics => {
-                self.vacnet.running = true;
-                let steam_path = self.settings.steam_install_path.as_ref().map(PathBuf::from);
-                let userdata = steam_path.as_ref().map(|p| p.join("userdata"));
-                let tracked: Vec<TrackedAccountVac> = self
-                    .history
-                    .iter()
-                    .map(|h| TrackedAccountVac {
-                        label: h.persona_name.clone().unwrap_or_else(|| h.account_name.clone()),
-                        gc_vac_banned: h.gc_vac_banned,
-                        cooldown_remaining_seconds: h.remaining_cooldown_seconds(),
-                    })
-                    .collect();
-                ctx.spawn_background(move |_| {
-                    let report = block_on(run_diagnostics(steam_path, userdata, tracked));
-                    Msg::VacnetDone(report)
-                });
-            }
-            Msg::VacnetDone(report) => {
-                self.vacnet.running = false;
-                self.vacnet.report = Some(report);
+            Msg::CooldownTick => {
+                self.cooldown_tick = None;
             }
 
             // Settings
@@ -1636,6 +1627,7 @@ impl Component for CalovoWinUi {
                 }
             }
         }
+        self.ensure_cooldown_tick(ctx);
     }
 
     fn view(&self, _input: &(), ctx: &mut ViewContext<Self>) -> View {
@@ -1678,11 +1670,6 @@ impl Component for CalovoWinUi {
                 .content(t("Nav_Personalization"))
                 .icon(Icon::font("\u{E790}"))
                 .is_selected(self.page == Page::Personalization),
-            NavigationViewItem::new()
-                .tag(Page::Vacnet.tag())
-                .content(t("Nav_Vacnet"))
-                .icon(Icon::font("\u{E9D9}"))
-                .is_selected(self.page == Page::Vacnet),
         );
 
         let footer_items = (
@@ -1709,7 +1696,6 @@ impl Component for CalovoWinUi {
             Page::CachedAccounts => cached::view(self, ctx),
             Page::Loadout => loadout::view(self, ctx),
             Page::Personalization => personalization::view(self, ctx),
-            Page::Vacnet => vacnet::view(self, ctx),
             Page::Settings => settings::view(self, ctx),
             Page::About => about::view(self, ctx),
         };

@@ -244,7 +244,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 if rem > 0 {
                     badges.push(
                         badge(
-                            &format_cooldown_countdown_text(Some(rem), None, "Cooldown"),
+                            &format_cooldown_countdown_text(Some(rem), item.cooldown_reason, "Cooldown"),
                             ACCENT_WARNING,
                         )
                         .into(),
@@ -338,6 +338,20 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         .into()
 }
 
+fn cooldown_row(item: &crate::models::SteamAccountHistoryItem) -> Grid {
+    let remaining = item.remaining_cooldown_seconds();
+    let active = remaining.is_some_and(|s| s > 0);
+    let text = match remaining {
+        Some(s) => format_cooldown_countdown_text(Some(s), item.cooldown_reason, "—"),
+        None => "—".to_string(),
+    };
+    kv_row(
+        "VAC Live Cooldown",
+        &text,
+        if active { Some(ACCENT_WARNING) } else { None },
+    )
+}
+
 fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let Some(sel_key) = app.history_ui.selected_key.as_deref() else {
         return card(caption("Select an account to view details, edit notes, or load into Login.")).into();
@@ -370,6 +384,7 @@ fn build_detail_panel(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
                 Some(false) => Some(ACCENT_SUCCESS),
                 None => None,
             }),
+            cooldown_row(item),
             TextBox::new()
                 .header("Note")
                 .placeholder_text("Add a private note for this account...")
