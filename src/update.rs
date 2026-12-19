@@ -18,10 +18,10 @@ use tokio::sync::watch;
 
 // ===================== Constants =====================
 
-pub const REPOSITORY_URL: &str = "https://github.com/hvh-software/OpenCalovo/";
-pub const RELEASES_URL: &str = "https://github.com/hvh-software/OpenCalovo/releases";
+pub const REPOSITORY_URL: &str = "https://github.com/EfeSerindik/CalovoCSTools/";
+pub const RELEASES_URL: &str = "https://github.com/EfeSerindik/CalovoCSTools/releases";
 pub const LATEST_METADATA_URL: &str =
-    "https://github.com/hvh-software/OpenCalovo/releases/latest/download/latest.json";
+    "https://github.com/EfeSerindik/CalovoCSTools/releases/latest/download/latest.json";
 
 /// Current application version taken from Cargo package metadata (matching C# assembly version
 /// behavior after `NormalizeVersion`, i.e. without pre-release/build suffixes).

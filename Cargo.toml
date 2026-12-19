@@ -1,6 +1,6 @@
 [package]
 name = "calovo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Calovo CS Tools - Steam account manager and CS2 toolkit with EYA token login, CS2 utilities, cloud sync and VACnet diagnostics"
 license = "MIT"

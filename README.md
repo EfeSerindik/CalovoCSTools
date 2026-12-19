@@ -1,6 +1,6 @@
 # Calovo CS Tools
 
-Calovo CS Tools is a native Windows desktop application for Steam account management and CS2 utilities. It is built with Rust and WinUI 3 (Microsoft `windows-rs` Reactor) and follows Fluent Design.
+Calovo CS Tools is a native Windows desktop application for Steam account management and CS2 utilities. It is built with Rust and WinUI 3 (Microsoft `windows-rs` Reactor) and follows Fluent Design. The interface was migrated from React to native WinUI 3 in v0.2.0.
 
 It manages Steam accounts with an **EYA token** (a Steam login credential), so you do not need to type account passwords or handle Steam Guard by hand. Built for the Counter-Strike community by **Yasin Avshar** and **Efe Schidick**.
 
