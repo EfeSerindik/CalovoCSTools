@@ -225,7 +225,6 @@ pub enum ConfirmAction {
 pub struct InjectionState {
     pub processes: Vec<ProcessInfo>,
     pub loading: bool,
-    pub search: String,
     pub selected_pid: Option<u32>,
     pub dll_path: Option<PathBuf>,
     pub injecting: bool,
@@ -509,7 +508,6 @@ pub enum Msg {
     // DLL Injection
     InjectRefreshProcesses,
     InjectProcessesLoaded(Result<Vec<ProcessInfo>, String>),
-    InjectSearchChanged(String),
     InjectSelectProcess(u32),
     InjectPickDll,
     InjectClearDll,
@@ -691,7 +689,6 @@ impl Component for CalovoWinUi {
             injection: InjectionState {
                 processes: Vec::new(),
                 loading: false,
-                search: String::new(),
                 selected_pid: None,
                 dll_path: None,
                 injecting: false,
@@ -1673,17 +1670,24 @@ impl Component for CalovoWinUi {
                 self.injection.loading = false;
                 match res {
                     Ok(processes) => {
+                        let mut cs2: Vec<ProcessInfo> = processes
+                            .into_iter()
+                            .filter(|p| p.name.eq_ignore_ascii_case("cs2.exe"))
+                            .collect();
+                        cs2.sort_by_key(|p| p.pid);
                         if let Some(pid) = self.injection.selected_pid {
-                            if !processes.iter().any(|p| p.pid == pid) {
+                            if !cs2.iter().any(|p| p.pid == pid) {
                                 self.injection.selected_pid = None;
                             }
                         }
-                        self.injection.processes = processes;
+                        if self.injection.selected_pid.is_none() {
+                            self.injection.selected_pid = cs2.first().map(|p| p.pid);
+                        }
+                        self.injection.processes = cs2;
                     }
                     Err(e) => self.injection.last_result = Some(Err(e)),
                 }
             }
-            Msg::InjectSearchChanged(v) => self.injection.search = v,
             Msg::InjectSelectProcess(pid) => {
                 self.injection.selected_pid = Some(pid);
                 self.injection.last_result = None;

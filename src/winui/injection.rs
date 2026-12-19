@@ -1,15 +1,13 @@
-//! DLL Injection page: select a target process, choose a .dll file, and inject.
+//! DLL Injection page: target CS2, choose a .dll file, and inject.
 
-use crate::injector::ProcessInfo;
 use crate::winui::style::*;
 use crate::winui::{CalovoWinUi, Msg};
-use std::rc::Rc;
 use windows_reactor::*;
 
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
         "DLL Injection",
-        "Inject a DLL into a running process with the standard LoadLibrary method. Only .dll files are supported.",
+        "Inject a DLL into Counter-Strike 2 with the standard LoadLibrary method. Only .dll files are supported.",
         Some(
             Button::new()
                 .on_click(ctx.message(Msg::InjectRefreshProcesses))
@@ -29,16 +27,6 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 
 fn build_process_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Border {
     let st = &app.injection;
-    let query = st.search.trim().to_lowercase();
-    let filtered: Vec<&ProcessInfo> = st
-        .processes
-        .iter()
-        .filter(|p| {
-            query.is_empty()
-                || p.name.to_lowercase().contains(&query)
-                || p.pid.to_string().contains(&query)
-        })
-        .collect();
 
     let loading_view: View = if st.loading {
         ProgressRing::new()
@@ -50,41 +38,29 @@ fn build_process_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
         Border::new().width(0.0).height(0.0).into()
     };
 
-    let top = Grid::new()
-        .columns([GridLength::STAR, GridLength::Pixel(280.0)])
-        .column_spacing(10.0)
-        .children((
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .vertical_alignment(VerticalAlignment::Center)
-                .grid_column(0)
-                .children((
-                    section_title(&format!("1. Select Target Process ({})", st.processes.len())),
-                    loading_view,
-                )),
-            TextBox::new()
-                .placeholder_text("Search by process name or PID...")
-                .text(&st.search)
-                .on_text_changed(ctx.callback(|v: Rc<str>| Msg::InjectSearchChanged(v.to_string())))
-                .grid_column(1),
-        ));
+    let top = StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((section_title("1. Target: CS2"), loading_view));
 
-    let list_view: View = if filtered.is_empty() {
-        empty_state(
-            "\u{E7B8}",
-            if st.loading {
-                "Loading processes..."
-            } else if st.processes.is_empty() {
-                "No processes found"
-            } else {
-                "No matching processes"
-            },
-            "Open the target application first, then refresh the process list.",
-        )
+    let list_view: View = if st.processes.is_empty() {
+        if st.loading {
+            empty_state(
+                "\u{E7B8}",
+                "Loading...",
+                "Checking whether Counter-Strike 2 is running.",
+            )
+        } else {
+            empty_state(
+                "\u{E7B8}",
+                "CS2 is not open",
+                "Start Counter-Strike 2, then click Refresh Processes.",
+            )
+        }
     } else {
-        let mut rows: Vec<View> = Vec::with_capacity(filtered.len());
-        for p in filtered {
+        let mut rows: Vec<View> = Vec::with_capacity(st.processes.len());
+        for p in &st.processes {
             let selected = st.selected_pid == Some(p.pid);
             let pid = p.pid;
             let badge_view: View = if selected {
@@ -190,7 +166,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
                 .find(|p| p.pid == pid)
                 .map(|p| format!("{} (PID {})", p.name, pid))
         })
-        .unwrap_or_else(|| "No process selected".to_string());
+        .unwrap_or_else(|| "CS2 is not open".to_string());
     let dll_name = st
         .dll_path
         .as_ref()
@@ -200,7 +176,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
                 .unwrap_or_else(|| p.display().to_string())
         })
         .unwrap_or_else(|| "No DLL selected".to_string());
-    let ready = st.selected_pid.is_some() && st.dll_path.is_some() && !st.injecting;
+    let ready = !st.processes.is_empty() && st.selected_pid.is_some() && st.dll_path.is_some() && !st.injecting;
 
     let action_row = Grid::new()
         .columns([GridLength::STAR, GridLength::Auto])
