@@ -97,6 +97,8 @@ pub(crate) struct RawThrow {
     pub(crate) ground_z: Option<f64>,
 }
 
+pub(crate) type ProgressCallback = Box<dyn FnMut(u32, u32, u32)>;
+
 #[derive(Default)]
 pub(crate) struct Collector {
     pub(crate) map_name: String,
@@ -186,7 +188,7 @@ pub(crate) struct Collector {
     /// Progress sink (used by the wasm build): `(stage, current_tick, total_ticks)`.
     /// Stage 0 = parsing, reported per-tick from `on_tick_start`; later stages are
     /// reported by `parse_all` once the tick loop is done.
-    pub(crate) progress: Option<Box<dyn FnMut(u32, u32, u32)>>,
+    pub(crate) progress: Option<ProgressCallback>,
     /// Voice/comms: raw Opus packets per speaker, in absolute demo ticks.
     /// (steamId, tick, voice_level, Opus packet). Each packet is an Opus frame
     /// decodable directly (48kHz mono) in the browser; no Steam SDK needed.
@@ -521,7 +523,7 @@ impl Collector {
             }
             let z = world_coord(e, "CBodyComponent.m_cellZ", "CBodyComponent.m_vecZ");
             self.ground_samples.push((
-                e.index() as u32,
+                e.index(),
                 tick,
                 label,
                 round1(x),

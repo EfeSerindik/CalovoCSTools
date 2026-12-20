@@ -36,13 +36,13 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
             .severity(InfoBarSeverity::Error)
             .is_open(true)
             .is_closable(false)
-            .message(tf("Updates_Error_Format", &[err.clone()]))
+            .message(tf("Updates_Error_Format", std::slice::from_ref(err)))
             .into()
     } else if let Some(info) = &app.update.latest {
         if info.is_update_available {
             StackPanel::new().spacing(6.0).children((
                 badge(
-                    &tf("Updates_Available_Format", &[info.latest_version.clone()]),
+                    &tf("Updates_Available_Format", std::slice::from_ref(&info.latest_version)),
                     ACCENT_SUCCESS,
                 ),
                 if let Some(name) = &info.artifact_name {

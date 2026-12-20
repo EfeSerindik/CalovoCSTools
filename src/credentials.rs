@@ -80,7 +80,7 @@ impl SteamGuardPrompt {
     }
 }
 
-/// 账号密码登录换取到的 refresh token（Steam 令牌）结果。
+/// 账号密码登录换取到的 refresh token（EYA 令牌）结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialsAuthResult {
     pub refresh_token: String,
@@ -120,12 +120,12 @@ impl std::error::Error for SteamCredentialsAuthException {}
 
 // ===================== SteamCredentialsAuthService =====================
 
-/// 用账号密码经 Steam Web API（IAuthenticationService）换取 refresh token（即 Steam 令牌）。
+/// 用账号密码经 Steam Web API（IAuthenticationService）换取 refresh token（即 EYA 令牌）。
 /// 全程 HTTPS、不连 CM：GetPasswordRSAPublicKey → RSA(PKCS#1 v1.5) 加密密码 →
 /// BeginAuthSessionViaCredentials →（按需）Steam Guard 验证码 → 轮询 PollAuthSessionStatus 拿 refresh_token。
 ///
 /// 关键：platform_type=SteamClient，签发的 refresh token 才带 client 受众（aud 含 client/web/renew/derive），
-/// 与正常 Steam 令牌权限一致，可用于客户端登录。
+/// 与正常 EYA 令牌权限一致，可用于客户端登录。
 #[derive(Debug, Clone)]
 pub struct SteamCredentialsAuthService {
     http: reqwest::Client,
@@ -311,7 +311,7 @@ async fn get_rsa_key_async(
 
 fn from_hex_even(value: &str) -> Result<Vec<u8>, SteamCredentialsAuthException> {
     let prefixed;
-    let hex_text = if value.len() % 2 != 0 {
+    let hex_text = if !value.len().is_multiple_of(2) {
         prefixed = format!("0{}", value);
         prefixed.as_str()
     } else {
@@ -592,7 +592,7 @@ impl BigUint {
     }
 
     fn from_be_bytes(bytes: &[u8]) -> Self {
-        let mut limbs = Vec::with_capacity((bytes.len() + 3) / 4);
+        let mut limbs = Vec::with_capacity(bytes.len().div_ceil(4));
         let mut end = bytes.len();
         while end > 0 {
             let start = end.saturating_sub(4);
@@ -651,8 +651,8 @@ impl BigUint {
         // precondition: self >= other
         let mut limbs = Vec::with_capacity(self.limbs.len());
         let mut borrow: i64 = 0;
-        for index in 0..self.limbs.len() {
-            let a = self.limbs[index] as i64;
+        for (index, limb) in self.limbs.iter().enumerate() {
+            let a = *limb as i64;
             let b = *other.limbs.get(index).unwrap_or(&0) as i64;
             let mut diff = a - b - borrow;
             if diff < 0 {
@@ -808,7 +808,7 @@ impl SteamWebSession {
         Self { cookie_header, session_id, access_token: access_token.to_string() }
     }
 
-    /// 用 Steam refresh token 通过 Steam 登录 Web 流程换取 steamcommunity Web 会话。
+    /// 用 EYA refresh token 通过 Steam 登录 Web 流程换取 steamcommunity Web 会话。
     pub async fn build(refresh_token: &str, steam_id: &str) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(AUTH_HTTP_TIMEOUT_SECONDS))
@@ -1092,7 +1092,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 // ===================== SteamTokenOnlineValidationService =====================
 
 /// 对应 C# `SteamTokenOnlineValidationService`：
-/// 先本地校验 Steam 令牌（JWT），再向 Steam 在线确认。
+/// 先本地校验 EYA 令牌（JWT），再向 Steam 在线确认。
 /// C# 通过 CM 登录验证；Rust 侧以 login.steampowered.com/jwt/finalizelogin 的 refresh token
 /// 校验结果作为在线探针（令牌被撤销/过期时 Steam 会拒绝）。
 #[derive(Debug, Clone)]

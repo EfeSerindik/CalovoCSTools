@@ -58,7 +58,7 @@ pub fn card(content: impl Into<View>) -> Border {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(8.0))
+        .corner_radius(CornerRadius::uniform(10.0))
         .padding(Thickness::uniform(16.0))
         .opacity_transition(PAGE_FADE)
         .content(content)
@@ -70,7 +70,7 @@ pub fn compact_card(content: impl Into<View>) -> Border {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(6.0))
+        .corner_radius(CornerRadius::uniform(8.0))
         .padding(Thickness::xy(12.0, 10.0))
         .content(content)
 }
@@ -81,7 +81,7 @@ pub fn selected_card(content: impl Into<View>) -> Border {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::Accent)
         .border_thickness(Thickness::uniform(1.5))
-        .corner_radius(CornerRadius::uniform(6.0))
+        .corner_radius(CornerRadius::uniform(8.0))
         .padding(Thickness::xy(12.0, 10.0))
         .content(content)
 }
@@ -93,8 +93,8 @@ pub fn badge(label: &str, color: Color) -> Border {
         .background(bg)
         .border_brush(Color::argb(90, color.r, color.g, color.b))
         .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(4.0))
-        .padding(Thickness::xy(8.0, 2.0))
+        .corner_radius(CornerRadius::uniform(6.0))
+        .padding(Thickness::xy(9.0, 3.0))
         .vertical_alignment(VerticalAlignment::Center)
         .content(
             TextBlock::new()

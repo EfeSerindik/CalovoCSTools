@@ -181,7 +181,7 @@ fn decompress_key_data_response(raw: &[u8]) -> Result<String, String> {
 }
 
 fn is_zlib_header(cmf: u8, flg: u8) -> bool {
-    (cmf & 0x0F) == 8 && (((cmf as u16) << 8) | flg as u16) % 31 == 0
+    (cmf & 0x0F) == 8 && (((cmf as u16) << 8) | flg as u16).is_multiple_of(31)
 }
 
 fn parse_account_json(json: &str) -> Result<SteamAccountData, String> {

@@ -198,7 +198,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .text(&app.settings_ui.cs2_search)
                 .on_text_changed(ctx.callback(|v: Rc<str>| Msg::Cs2SearchChanged(v.to_string()))),
             if let Some(sel) = &app.settings.cs2_sync_source_steam_id {
-                View::from(badge(&tf("Settings_Cs2Sync_SelectedSource_Format", &[sel.clone()]), ACCENT_SUCCESS))
+                View::from(badge(&tf("Settings_Cs2Sync_SelectedSource_Format", std::slice::from_ref(sel)), ACCENT_SUCCESS))
             } else {
                 View::from(caption(&t("Settings_Cs2Sync_NoSource")))
             },

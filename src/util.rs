@@ -80,7 +80,7 @@ pub fn format_with_thousands(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -370,7 +370,7 @@ pub fn generate_steam_totp(shared_secret_base64: Option<&str>, unix_time: Option
     let key = base64::engine::general_purpose::STANDARD.decode(secret).ok()?;
     if key.is_empty() { return None; }
     let time = unix_time.unwrap_or_else(|| Utc::now().timestamp());
-    let counter = ((time / 30) as i64).to_be_bytes();
+    let counter = (time / 30).to_be_bytes();
     let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&key).ok()?;
     mac.update(&counter);
     let hash = mac.finalize().into_bytes();
@@ -724,7 +724,7 @@ fn vdf_write_object(out: &mut String, obj: &VdfObject, indent: usize) {
         out.push('"');
         match value {
             VdfValue::Object(child) => {
-                out.push_str("\n");
+                out.push('\n');
                 push_indent(out, indent);
                 out.push_str("{\n");
                 vdf_write_object(out, child, indent + 1);
@@ -987,18 +987,24 @@ mod tests {
 
     #[test]
     fn account_key_matching_is_case_insensitive_without_allocating() {
-        let mut acc = crate::models::SteamAccountHistoryItem::default();
-        acc.steam_id = "76561198000000000".into();
-        acc.account_name = "Player".into();
+        let acc = crate::models::SteamAccountHistoryItem {
+            steam_id: "76561198000000000".into(),
+            account_name: "Player".into(),
+            ..Default::default()
+        };
         assert!(acc.key_matches("id:76561198000000000"));
         assert!(acc.key_matches("ID:76561198000000000"));
         assert!(!acc.key_matches("name:Player"));
-        let mut named = crate::models::SteamAccountHistoryItem::default();
-        named.account_name = "Привет".into();
+        let named = crate::models::SteamAccountHistoryItem {
+            account_name: "Привет".into(),
+            ..Default::default()
+        };
         assert!(named.key_matches("name:привет"));
-        let mut cached = crate::models::CachedSteamLoginAccount::default();
-        cached.steam_id = String::new();
-        cached.account_name = "NamedUser".into();
+        let cached = crate::models::CachedSteamLoginAccount {
+            steam_id: String::new(),
+            account_name: "NamedUser".into(),
+            ..Default::default()
+        };
         assert!(cached.cache_key_matches("name:nameduser"));
         assert!(!cached.cache_key_matches("id:nameduser"));
     }

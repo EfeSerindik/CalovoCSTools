@@ -8,6 +8,8 @@ use crate::demo::weapons::is_utility_weapon;
 use crate::demo::{DEMO_TICK_RATE, GENERATED_BY};
 use std::collections::HashMap;
 
+type ProjPoint = (u32, GrenadeKind, f64, f64, Option<String>);
+
 pub(crate) fn build_replay(c: &Collector) -> Replay {
     // Build rounds from the official ends (authoritative: one per completed round,
     // with the winner from the game rules). Each round start is the round_freeze_end
@@ -494,7 +496,7 @@ pub(crate) fn build_replay(c: &Collector) -> Replay {
 
         let (mut end_tick, mut defused) = match end_slot {
             // End by event, if it comes before (or in the absence of) a new begin.
-            Some((j, e)) if next_begin.map_or(true, |nb| e.0 <= nb) => {
+            Some((j, e)) if next_begin.is_none_or(|nb| e.0 <= nb) => {
                 def_used[j] = true;
                 (e.0, e.1)
             }
@@ -615,7 +617,7 @@ pub(crate) fn build_replay(c: &Collector) -> Replay {
     let gw_min_span = (c.tick_step * 3).max(24);
     const GW_EPS: f64 = 40.0; // units; beyond this the item "moved" -> new interval
     let mut gsamples = c.ground_samples.clone();
-    gsamples.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    gsamples.sort_by_key(|a| (a.0, a.1));
     let flush = |rounds: &mut [Round],
                  label: &str,
                  x: f64,
@@ -722,18 +724,17 @@ pub(crate) fn build_replay(c: &Collector) -> Replay {
     // within the match, so we segment by tick discontinuity. A smoke/molotov keeps
     // emitting points while sitting on the ground, so we cut the arc when the
     // projectile stops moving.
-    let mut by_ent: HashMap<u32, Vec<(u32, GrenadeKind, f64, f64, Option<String>)>> =
-        HashMap::new();
+    let mut by_ent: HashMap<u32, Vec<ProjPoint>> = HashMap::new();
     for (idx, tick, kind, x, y, thrower) in &c.proj_points {
         by_ent
             .entry(*idx)
             .or_default()
             .push((*tick, *kind, *x, *y, thrower.clone()));
     }
-    let mut segments: Vec<Vec<(u32, GrenadeKind, f64, f64, Option<String>)>> = Vec::new();
+    let mut segments: Vec<Vec<ProjPoint>> = Vec::new();
     for (_idx, mut pts) in by_ent {
         pts.sort_by_key(|p| p.0);
-        let mut seg: Vec<(u32, GrenadeKind, f64, f64, Option<String>)> = Vec::new();
+        let mut seg: Vec<ProjPoint> = Vec::new();
         for p in pts {
             if let Some(last) = seg.last() {
                 if p.0 - last.0 > 64 {
@@ -899,7 +900,8 @@ const VOICE_MAGIC: &[u8; 4] = b"CLV2";
 #[allow(dead_code)]
 pub(crate) fn build_voice_blob(c: &Collector) -> Vec<u8> {
     use std::collections::BTreeMap;
-    let mut by_player: BTreeMap<&str, Vec<(u32, f32, &[u8])>> = BTreeMap::new();
+    type VoicePackets<'a> = BTreeMap<&'a str, Vec<(u32, f32, &'a [u8])>>;
+    let mut by_player: VoicePackets<'_> = BTreeMap::new();
     for (sid, tick, level, data) in &c.voice {
         by_player
             .entry(sid.as_str())

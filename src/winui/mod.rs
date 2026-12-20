@@ -31,13 +31,13 @@ use crate::cs2::{CsLoadoutService, CsPremierScoreService};
 use crate::cs2_cloud::Cs2CloudService;
 use crate::csweapon::by_def;
 use crate::i18n::{available_languages, initialize as init_i18n, set_language, t, tf};
-use crate::injector::{inject_dll, list_processes, validate_dll_path, ProcessInfo};
+use crate::injector::{inject_dll, inspect_dll, list_processes, ProcessInfo};
 use crate::license::{default_servers, SteamLicenseClient};
 use crate::models::{
     AccountGroup, AccountImportEntry, AppSettings, CachedSteamLoginAccount, CsLoadoutPreset,
-    Cs2SettingsSource, GitHubUpdateInfo, InfoSeverity, SteamAccountHistoryItem,
+    Cs2SettingsSource, GitHubUpdateInfo, InfoSeverity, ProfilePreset, SteamAccountHistoryItem,
 };
-use crate::profile::{SteamProfileApplyRequest, SteamProfileService};
+use crate::profile::{SteamProfileApplyRequest, SteamProfileApplyResult, SteamProfileService};
 use crate::settings::SettingsService;
 use crate::steam_config::SteamLoginService;
 use crate::steam_creator::{
@@ -56,7 +56,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use windows_reactor::*;
@@ -70,7 +70,7 @@ pub enum Page {
     Loadout,
     Injection,
     DemoViewer,
-    Personalization,
+    AccountCustomization,
     Settings,
     Updates,
     About,
@@ -86,7 +86,7 @@ impl Page {
             Page::Loadout => "loadout",
             Page::Injection => "injection",
             Page::DemoViewer => "demoviewer",
-            Page::Personalization => "personalization",
+            Page::AccountCustomization => "accountcustomization",
             Page::Settings => "settings",
             Page::Updates => "updates",
             Page::About => "about",
@@ -101,7 +101,7 @@ impl Page {
             "loadout" => Page::Loadout,
             "injection" => Page::Injection,
             "demoviewer" => Page::DemoViewer,
-            "personalization" => Page::Personalization,
+            "accountcustomization" | "personalization" => Page::AccountCustomization,
             "settings" => Page::Settings,
             "updates" => Page::Updates,
             "about" => Page::About,
@@ -120,7 +120,7 @@ pub enum LoginMode {
 pub struct LoginState {
     pub mode: LoginMode,
     pub account_name: String,
-    pub steam_token: String,
+    pub eya_token: String,
     pub cred_account: String,
     pub cred_password: String,
     pub license_key: String,
@@ -183,13 +183,17 @@ pub struct LoadoutUiState {
     pub picked_def: Option<u32>,
 }
 
-pub struct PersonalState {
+pub struct AccountCustomizationState {
     pub persona_name: String,
     pub real_name: String,
     pub summary: String,
     pub clear_alias: bool,
+    /// Currently previewed avatar image (may be a freshly picked file not saved yet).
     pub source_path: Option<PathBuf>,
+    /// Normalized 512x512 JPEG that is uploaded when customization is applied.
     pub saved_avatar_path: PathBuf,
+    pub preset_name: String,
+    pub last_result: Option<Result<SteamProfileApplyResult, String>>,
 }
 
 pub struct SettingsUiState {
@@ -227,6 +231,8 @@ pub struct InjectionState {
     pub loading: bool,
     pub selected_pid: Option<u32>,
     pub dll_path: Option<PathBuf>,
+    pub dll_arch: Option<String>,
+    pub dll_import_count: usize,
     pub injecting: bool,
     pub last_result: Option<Result<String, String>>,
 }
@@ -243,6 +249,9 @@ pub struct BannerState {
     pub severity: InfoSeverity,
 }
 
+type GuardRequestSlot =
+    Arc<Mutex<Option<(SteamGuardPrompt, oneshot::Sender<Option<String>>)>>>;
+
 pub struct CalovoWinUi {
     pub page: Page,
     pub settings_service: SettingsService,
@@ -258,13 +267,15 @@ pub struct CalovoWinUi {
     pub banner_timer: Option<ComponentTimer>,
     pub confirm: Option<(String, String, ConfirmAction)>,
     pub guard: Option<GuardDialogState>,
+    pub guard_request: GuardRequestSlot,
+    pub guard_timer: Option<ComponentTimer>,
     pub injection: InjectionState,
     pub login: LoginState,
     pub creator: CreatorState,
     pub history_ui: HistoryUiState,
     pub cached_ui: CachedUiState,
     pub loadout_ui: LoadoutUiState,
-    pub personal: PersonalState,
+    pub customization: AccountCustomizationState,
     pub settings_ui: SettingsUiState,
     pub cooldown_tick: Option<ComponentTimer>,
     pub update: UpdateState,
@@ -276,7 +287,7 @@ impl CalovoWinUi {
     pub fn effective_login_token(&self) -> &str {
         match self.login.mode {
             LoginMode::Auto => &self.login.resolved_token,
-            _ => &self.login.steam_token,
+            _ => &self.login.eya_token,
         }
     }
 
@@ -373,8 +384,8 @@ pub enum Msg {
     SetLoginMode(LoginMode),
     LoginAccountChanged(String),
     LoginTokenChanged(String),
-    PasteToken,
-    ClearToken,
+    PasteEyaToken,
+    ClearEyaToken,
     CredAccountChanged(String),
     CredPasswordChanged(String),
     LicenseKeyChanged(String),
@@ -388,7 +399,8 @@ pub enum Msg {
     QueryDone(Result<String, String>),
     ClearWorkshop,
     ApplyLoadout,
-    ApplyPersonalization,
+    ApplyAccountCustomization,
+    CustomizationApplied(Result<SteamProfileApplyResult, String>, String, InfoSeverity),
     TaskDone(String, InfoSeverity, bool),
 
     // Steam Account Creation & Vault
@@ -478,17 +490,23 @@ pub enum Msg {
     LoadoutSlotClicked(u32),
     LoadoutResetDefault,
 
-    // Personalization
-    PersonalNameChanged(String),
-    PersonalRealNameChanged(String),
-    PersonalSummaryChanged(String),
-    PersonalClearAliasChanged(bool),
-    PersonalPickAvatar,
-    PersonalSaveAvatar,
-    PersonalClearAvatar,
+    // Account Customization
+    CustomizationNameChanged(String),
+    CustomizationRealNameChanged(String),
+    CustomizationSummaryChanged(String),
+    CustomizationClearAliasChanged(bool),
+    CustomizationPickAvatar,
+    CustomizationSaveAvatar,
+    CustomizationRemoveAvatar,
+    CustomizationResetFields,
+    CustomizationPresetNameChanged(String),
+    CustomizationSavePreset,
+    CustomizationApplyPreset(usize),
+    CustomizationDeletePreset(usize),
 
     // Live cooldown countdown tick
     CooldownTick,
+    GuardPoll,
 
     // Settings
     SetLanguageIdx(usize),
@@ -524,7 +542,6 @@ pub enum Msg {
 
     // Demo Viewer
     DemoPickFile,
-    DemoLoadSample,
     DemoLoadDone(Result<Arc<demo::Replay>, String>),
     DemoLoadingTick,
     DemoTogglePlay,
@@ -567,17 +584,15 @@ impl Component for CalovoWinUi {
         let saved_avatar_path = settings_service.personalization_avatar_path();
         let loadout_working = settings.loadout.clone();
 
-        let personal = PersonalState {
+        let customization = AccountCustomizationState {
             persona_name: settings.persona_name.clone().unwrap_or_default(),
             real_name: settings.profile_real_name.clone().unwrap_or_default(),
             summary: settings.profile_summary.clone().unwrap_or_default(),
             clear_alias: settings.clear_alias_history_on_personalize,
-            source_path: if saved_avatar_path.exists() {
-                Some(saved_avatar_path.clone())
-            } else {
-                None
-            },
+            source_path: saved_avatar_path.exists().then(|| saved_avatar_path.clone()),
             saved_avatar_path,
+            preset_name: String::new(),
+            last_result: None,
         };
 
         log_info(format!("Calovo WinUI 3 shell started (v{CURRENT_VERSION})"));
@@ -616,10 +631,12 @@ impl Component for CalovoWinUi {
             banner_timer: None,
             confirm: None,
             guard: None,
+            guard_request: Arc::new(Mutex::new(None)),
+            guard_timer: None,
             login: LoginState {
                 mode: LoginMode::Manual,
                 account_name: String::new(),
-                steam_token: String::new(),
+                eya_token: String::new(),
                 cred_account: String::new(),
                 cred_password: String::new(),
                 license_key: String::new(),
@@ -677,7 +694,7 @@ impl Component for CalovoWinUi {
                 working: loadout_working,
                 picked_def: None,
             },
-            personal,
+            customization,
             settings_ui: SettingsUiState {
                 cs2_sources: Vec::new(),
                 cs2_search: String::new(),
@@ -691,6 +708,8 @@ impl Component for CalovoWinUi {
                 loading: false,
                 selected_pid: None,
                 dll_path: None,
+                dll_arch: None,
+                dll_import_count: 0,
                 injecting: false,
                 last_result: None,
             },
@@ -722,6 +741,9 @@ impl Component for CalovoWinUi {
                         if !self.injection.loading {
                             self.update(Msg::InjectRefreshProcesses, ctx);
                         }
+                    }
+                    Page::AccountCustomization => {
+                        self.customization.last_result = None;
                     }
                     Page::Settings if self.settings_ui.cs2_sources.is_empty() && !self.settings_ui.cs2_sources_loading => {
                         self.update(Msg::RefreshCs2Sources, ctx);
@@ -779,17 +801,17 @@ impl Component for CalovoWinUi {
                 self.login.mode = m;
             }
             Msg::LoginAccountChanged(v) => self.login.account_name = v,
-            Msg::LoginTokenChanged(v) => self.login.steam_token = v,
-            Msg::PasteToken => {
+            Msg::LoginTokenChanged(v) => self.login.eya_token = v,
+            Msg::PasteEyaToken => {
                 match read_from_clipboard() {
                     Ok(t) => {
-                        self.login.steam_token = t.trim().to_string();
-                        self.show_banner("Pasted Steam token from clipboard.", InfoSeverity::Info, ctx);
+                        self.login.eya_token = t.trim().to_string();
+                        self.show_banner("Pasted EYA token from clipboard.", InfoSeverity::Info, ctx);
                     }
                     Err(e) => self.show_banner(format!("Clipboard error: {e}"), InfoSeverity::Error, ctx),
                 }
             }
-            Msg::ClearToken => self.login.steam_token.clear(),
+            Msg::ClearEyaToken => self.login.eya_token.clear(),
             Msg::CredAccountChanged(v) => self.login.cred_account = v,
             Msg::CredPasswordChanged(v) => self.login.cred_password = v,
             Msg::LicenseKeyChanged(v) => self.login.license_key = v,
@@ -826,7 +848,7 @@ impl Component for CalovoWinUi {
                 let account = self.login.account_name.trim().to_string();
                 let token = self.effective_login_token().trim().to_string();
                 if account.is_empty() || token.is_empty() {
-                    self.show_banner("Account name and Steam token are required.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Account name and EYA token are required.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.spawn_login(account, token, ctx);
@@ -839,12 +861,21 @@ impl Component for CalovoWinUi {
                     return;
                 }
                 self.busy = true;
+                self.guard = None;
+                self.guard_request.lock().unwrap().take();
                 self.show_banner("Authenticating with Steam...", InfoSeverity::Info, ctx);
+                let slot = self.guard_request.clone();
                 ctx.spawn_background(move |_| {
                     let res = block_on(SteamCredentialsAuthService::new().get_refresh_token_async(
                         &acc,
                         &pass,
-                        |_prompt: SteamGuardPrompt| async move { None },
+                        move |prompt: SteamGuardPrompt| {
+                            let (tx, rx) = oneshot::channel::<Option<String>>();
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some((prompt, tx));
+                            }
+                            async move { rx.await.ok().flatten() }
+                        },
                         None,
                     ));
                     match res {
@@ -852,20 +883,55 @@ impl Component for CalovoWinUi {
                         Err(e) => Msg::CredFetchDone(Err(e.message)),
                     }
                 });
+                self.guard_timer = Some(ctx.set_timeout(Duration::from_millis(150), Msg::GuardPoll));
+            }
+            Msg::GuardPoll => {
+                self.guard_timer = None;
+                if self.guard.is_none() {
+                    let pending = self.guard_request.lock().ok().and_then(|mut g| g.take());
+                    if let Some((prompt, tx)) = pending {
+                        let (title, message) = if prompt.is_mobile() {
+                            (
+                                "Steam Guard".to_string(),
+                                "Enter the Steam Guard code from your mobile authenticator.".to_string(),
+                            )
+                        } else {
+                            (
+                                "Steam Guard".to_string(),
+                                prompt
+                                    .associated_message
+                                    .clone()
+                                    .filter(|m| !m.trim().is_empty())
+                                    .unwrap_or_else(|| "Enter the Steam Guard code sent to your email.".to_string()),
+                            )
+                        };
+                        self.guard = Some(GuardDialogState {
+                            title,
+                            message,
+                            code: String::new(),
+                            responder: Some(tx),
+                        });
+                    } else if self.busy {
+                        self.guard_timer = Some(ctx.set_timeout(Duration::from_millis(150), Msg::GuardPoll));
+                    }
+                }
             }
             Msg::CredFetchDone(res) => {
                 self.busy = false;
+                self.guard_timer = None;
+                self.guard_request.lock().unwrap().take();
+                self.guard = None;
                 match res {
                     Ok((acc, steam_id, token)) => {
                         self.login.account_name = acc.clone();
-                        self.login.steam_token = token.clone();
+                        self.login.eya_token = token.clone();
                         self.login.mode = LoginMode::Manual;
                         let expires = inspect_jwt(&token).expires_at;
                         ctx.spawn_background(move |_| {
                             let _ = block_on(AccountHistoryService::new().save_login_async(
                                 &acc, &steam_id, &token, expires, None, None, None,
                             ));
-                            Msg::TaskDone("Steam token fetched and saved to history.".into(), InfoSeverity::Success, true)
+                            Msg::TaskDone("EYA token fetched and saved to history.".into(), InfoSeverity::Success, true)
                         });
                     }
                     Err(e) => self.show_banner(format!("Login failed: {e}"), InfoSeverity::Error, ctx),
@@ -875,7 +941,7 @@ impl Component for CalovoWinUi {
                 let acc = self.login.account_name.trim().to_string();
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load an account with a Steam token first.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load an account with an EYA token first.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.login.querying = true;
@@ -894,7 +960,7 @@ impl Component for CalovoWinUi {
             Msg::ClearWorkshop => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load a Steam token first.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load an EYA token first.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 self.busy = true;
@@ -909,7 +975,7 @@ impl Component for CalovoWinUi {
             Msg::ApplyLoadout => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load a Steam token first on the Login page.", InfoSeverity::Warning, ctx);
+                    self.show_banner("Load an EYA token first on the Login page.", InfoSeverity::Warning, ctx);
                     return;
                 }
                 let jwt = inspect_jwt(&tok);
@@ -931,28 +997,101 @@ impl Component for CalovoWinUi {
                     }
                 });
             }
-            Msg::ApplyPersonalization => {
+            Msg::ApplyAccountCustomization => {
                 let tok = self.effective_login_token().trim().to_string();
                 if tok.is_empty() {
-                    self.show_banner("Load a Steam token first on the Login page.", InfoSeverity::Warning, ctx);
+                    self.show_banner(
+                        tr("Personal_NoToken", "Load an EYA token on the Login page before applying customization."),
+                        InfoSeverity::Warning,
+                        ctx,
+                    );
                     return;
                 }
                 let req = SteamProfileApplyRequest {
-                    persona_name: (!self.personal.persona_name.trim().is_empty()).then(|| self.personal.persona_name.trim().to_string()),
-                    real_name: (!self.personal.real_name.trim().is_empty()).then(|| self.personal.real_name.trim().to_string()),
-                    summary: (!self.personal.summary.trim().is_empty()).then(|| self.personal.summary.trim().to_string()),
-                    avatar_image_path: self.personal.saved_avatar_path.exists().then(|| self.personal.saved_avatar_path.display().to_string()),
-                    clear_alias_history: self.personal.clear_alias,
+                    persona_name: (!self.customization.persona_name.trim().is_empty())
+                        .then(|| self.customization.persona_name.trim().to_string()),
+                    real_name: (!self.customization.real_name.trim().is_empty())
+                        .then(|| self.customization.real_name.trim().to_string()),
+                    summary: (!self.customization.summary.trim().is_empty())
+                        .then(|| self.customization.summary.trim().to_string()),
+                    avatar_image_path: self
+                        .customization
+                        .saved_avatar_path
+                        .exists()
+                        .then(|| self.customization.saved_avatar_path.display().to_string()),
+                    clear_alias_history: self.customization.clear_alias,
                 };
+                if req.persona_name.is_none()
+                    && req.real_name.is_none()
+                    && req.summary.is_none()
+                    && req.avatar_image_path.is_none()
+                    && !req.clear_alias_history
+                {
+                    self.show_banner(
+                        tr(
+                            "Personal_ValidationEmpty",
+                            "Nothing to apply yet. Enter a nickname, real name, bio or choose an avatar.",
+                        ),
+                        InfoSeverity::Warning,
+                        ctx,
+                    );
+                    return;
+                }
                 self.busy = true;
-                self.show_banner("Applying Steam profile personalization...", InfoSeverity::Info, ctx);
+                self.customization.last_result = None;
+                let account = self
+                    .current_login_history_item()
+                    .map(|i| i.account_name.clone())
+                    .unwrap_or_else(|| "current account".into());
+                self.show_banner(
+                    tf(
+                        "Personal_Applying_Format",
+                        &[account],
+                    ),
+                    InfoSeverity::Info,
+                    ctx,
+                );
                 ctx.spawn_background(move |_| {
                     match block_on(SteamProfileService::new().apply_async(&tok, &req, None)) {
-                        Ok(res) if res.is_full_success() => Msg::TaskDone("Profile personalization applied!".into(), InfoSeverity::Success, true),
-                        Ok(_) => Msg::TaskDone("Personalization finished with partial errors.".into(), InfoSeverity::Warning, true),
-                        Err(e) => Msg::TaskDone(format!("Personalization failed: {e}"), InfoSeverity::Error, false),
+                        Ok(res) => {
+                            let sev = if res.is_full_success() {
+                                InfoSeverity::Success
+                            } else {
+                                InfoSeverity::Warning
+                            };
+                            let text = if res.is_full_success() {
+                                t("Personal_ApplySuccess").to_string()
+                            } else {
+                                t("Personal_ApplyPartial").to_string()
+                            };
+                            Msg::CustomizationApplied(Ok(res), text, sev)
+                        }
+                        Err(e) => Msg::CustomizationApplied(
+                            Err(e.clone()),
+                            tf("Personal_ApplyFailed_Format", &[e]),
+                            InfoSeverity::Error,
+                        ),
                     }
                 });
+            }
+            Msg::CustomizationApplied(result, text, sev) => {
+                self.busy = false;
+                if let Ok(res) = &result {
+                    if res.name_applied() {
+                        if let Some(item) = self.current_login_history_item().cloned() {
+                            let _ = AccountHistoryService::new().update_profile_locally(
+                                &item.steam_id,
+                                Some(self.customization.persona_name.trim()),
+                                res.avatar_applied
+                                    .then(|| self.customization.saved_avatar_path.display().to_string())
+                                    .as_deref(),
+                            );
+                        }
+                        self.reload_history();
+                    }
+                }
+                self.customization.last_result = Some(result);
+                self.show_banner(text, sev, ctx);
             }
             Msg::TaskDone(text, sev, reload_hist) => {
                 self.busy = false;
@@ -1148,7 +1287,7 @@ impl Component for CalovoWinUi {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     self.login.mode = LoginMode::Manual;
                     self.login.account_name = item.account_name.clone();
-                    self.login.steam_token = item.steam_token.clone();
+                    self.login.eya_token = item.eya_token.clone();
                     self.page = Page::Login;
                     self.show_banner(format!("Loaded '{}' into Login.", item.account_name), InfoSeverity::Info, ctx);
                 }
@@ -1156,14 +1295,14 @@ impl Component for CalovoWinUi {
             Msg::HistoryQuickLogin(k) => {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     let acc = item.account_name.clone();
-                    let tok = item.steam_token.clone();
+                    let tok = item.eya_token.clone();
                     self.spawn_login(acc, tok, ctx);
                 }
             }
             Msg::HistoryQuerySingle(k) => {
                 if let Some(item) = self.history.iter().find(|i| get_account_key(i).eq_ignore_ascii_case(&k)) {
                     let acc = item.account_name.clone();
-                    let tok = item.steam_token.clone();
+                    let tok = item.eya_token.clone();
                     self.busy = true;
                     self.spawn_account_query(acc, tok, ctx);
                 }
@@ -1172,7 +1311,7 @@ impl Component for CalovoWinUi {
                 let items: Vec<(String, String)> = self
                     .history
                     .iter()
-                    .map(|i| (i.account_name.clone(), i.steam_token.clone()))
+                    .map(|i| (i.account_name.clone(), i.eya_token.clone()))
                     .collect();
                 self.spawn_batch_query(items, ctx);
             }
@@ -1182,7 +1321,7 @@ impl Component for CalovoWinUi {
                     .history
                     .iter()
                     .filter(|i| keys.contains(&get_account_key(i).to_lowercase()))
-                    .map(|i| (i.account_name.clone(), i.steam_token.clone()))
+                    .map(|i| (i.account_name.clone(), i.eya_token.clone()))
                     .collect();
                 self.spawn_batch_query(items, ctx);
             }
@@ -1208,7 +1347,7 @@ impl Component for CalovoWinUi {
                     .history
                     .iter()
                     .filter(|i| keys.contains(&get_account_key(i).to_lowercase()))
-                    .map(|i| format!("{}----{}", i.account_name, i.steam_token))
+                    .map(|i| format!("{}----{}", i.account_name, i.eya_token))
                     .collect();
                 if !lines.is_empty() {
                     self.update(Msg::CopyText(lines.join("\n"), "Selected accounts copied to clipboard.".to_string()), ctx);
@@ -1233,7 +1372,7 @@ impl Component for CalovoWinUi {
                 let items: Vec<(String, String)> = self
                     .history
                     .iter()
-                    .map(|i| (get_account_key(i).to_lowercase(), i.steam_token.clone()))
+                    .map(|i| (get_account_key(i).to_lowercase(), i.eya_token.clone()))
                     .collect();
                 self.busy = true;
                 self.show_banner("Checking token validity online...", InfoSeverity::Info, ctx);
@@ -1277,7 +1416,7 @@ impl Component for CalovoWinUi {
                     let exists = self.history.iter().any(|i| i.account_name.eq_ignore_ascii_case(&acc));
                     entries.push(AccountImportEntry {
                         account_name: acc,
-                        steam_token: tok,
+                        eya_token: tok,
                         steam_id: jwt.steam_id.unwrap_or_default(),
                         token_expires_at: jwt.expires_at,
                         token_is_valid: jwt.is_valid,
@@ -1495,73 +1634,145 @@ impl Component for CalovoWinUi {
                 self.show_banner("CS2 loadout reset to built-in default.", InfoSeverity::Info, ctx);
             }
 
-            // Personalization
-            Msg::PersonalNameChanged(v) => {
+            // Account Customization
+            Msg::CustomizationNameChanged(v) => {
                 let clipped: String = v.chars().take(64).collect();
-                self.personal.persona_name = clipped.clone();
+                self.customization.persona_name = clipped.clone();
                 self.settings.persona_name = Some(clipped);
                 self.save_settings();
             }
-            Msg::PersonalRealNameChanged(v) => {
-                self.personal.real_name = v.clone();
-                self.settings.profile_real_name = Some(v);
+            Msg::CustomizationRealNameChanged(v) => {
+                let clipped: String = v.chars().take(128).collect();
+                self.customization.real_name = clipped.clone();
+                self.settings.profile_real_name = Some(clipped);
                 self.save_settings();
             }
-            Msg::PersonalSummaryChanged(v) => {
-                self.personal.summary = v.clone();
-                self.settings.profile_summary = Some(v);
+            Msg::CustomizationSummaryChanged(v) => {
+                let clipped: String = v.chars().take(2000).collect();
+                self.customization.summary = clipped.clone();
+                self.settings.profile_summary = Some(clipped);
                 self.save_settings();
             }
-            Msg::PersonalClearAliasChanged(v) => {
-                self.personal.clear_alias = v;
+            Msg::CustomizationClearAliasChanged(v) => {
+                self.customization.clear_alias = v;
                 self.settings.clear_alias_history_on_personalize = v;
                 self.save_settings();
             }
-            Msg::PersonalPickAvatar => {
+            Msg::CustomizationPickAvatar => {
                 if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp"])
+                    .add_filter(t("Personal_Avatar_FileType"), &["png", "jpg", "jpeg", "bmp", "webp"])
                     .pick_file()
                 {
-                    self.personal.source_path = Some(p);
+                    self.customization.source_path = Some(p);
+                    self.customization.last_result = None;
                 }
             }
-            Msg::PersonalSaveAvatar => {
-                if let Some(src) = self.personal.source_path.clone() {
-                    let dst = self.personal.saved_avatar_path.clone();
-                    match (|| -> Result<(), String> {
-                        let img = image::open(&src).map_err(|e| e.to_string())?;
-                        let w = img.width();
-                        let h = img.height();
-                        let side = w.min(h);
-                        let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
-                        let resized = cropped.resize_exact(512, 512, image::imageops::FilterType::Lanczos3);
-                        if let Some(parent) = dst.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        let tmp = dst.with_extension("jpg.tmp");
-                        let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-                        resized
-                            .to_rgb8()
-                            .write_to(&mut out, image::ImageFormat::Jpeg)
-                            .map_err(|e| e.to_string())?;
-                        drop(out);
-                        if std::fs::rename(&tmp, &dst).is_err() {
-                            let _ = std::fs::remove_file(&dst);
-                            std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
-                        }
-                        Ok(())
-                    })() {
+            Msg::CustomizationSaveAvatar => {
+                if let Some(src) = self.customization.source_path.clone() {
+                    let dst = self.customization.saved_avatar_path.clone();
+                    match save_avatar_512(&src, &dst) {
                         Ok(()) => {
-                            self.personal.source_path = Some(dst);
-                            self.show_banner("Avatar saved as 512×512 JPEG.", InfoSeverity::Success, ctx);
+                            self.customization.source_path = Some(dst);
+                            self.customization.last_result = None;
+                            self.show_banner(
+                                tr("Personal_AvatarSavedToast", "Avatar saved as 512×512 JPEG."),
+                                InfoSeverity::Success,
+                                ctx,
+                            );
                         }
-                        Err(e) => self.show_banner(format!("Failed to save avatar: {e}"), InfoSeverity::Error, ctx),
+                        Err(e) => {
+                            self.customization.last_result = Some(Err(e.clone()));
+                            self.show_banner(
+                                tf("Personal_AvatarSaveFailed_Format", &[e]),
+                                InfoSeverity::Error,
+                                ctx,
+                            );
+                        }
                     }
                 }
             }
-            Msg::PersonalClearAvatar => {
-                self.personal.source_path = None;
-                let _ = std::fs::remove_file(&self.personal.saved_avatar_path);
+            Msg::CustomizationRemoveAvatar => {
+                let _ = std::fs::remove_file(&self.customization.saved_avatar_path);
+                self.customization.source_path = None;
+                self.customization.last_result = None;
+                self.show_banner(
+                    tr("Personal_AvatarRemovedToast", "Profile avatar removed from the customization preset."),
+                    InfoSeverity::Info,
+                    ctx,
+                );
+            }
+            Msg::CustomizationResetFields => {
+                self.customization.persona_name.clear();
+                self.customization.real_name.clear();
+                self.customization.summary.clear();
+                self.customization.clear_alias = false;
+                self.settings.persona_name = None;
+                self.settings.profile_real_name = None;
+                self.settings.profile_summary = None;
+                self.settings.clear_alias_history_on_personalize = false;
+                self.save_settings();
+                self.customization.last_result = None;
+                self.show_banner(
+                    tr("Personal_ResetDone", "Customization fields reset."),
+                    InfoSeverity::Info,
+                    ctx,
+                );
+            }
+            Msg::CustomizationPresetNameChanged(v) => {
+                self.customization.preset_name = v.chars().take(48).collect();
+            }
+            Msg::CustomizationSavePreset => {
+                let name = self.customization.preset_name.trim().to_string();
+                let preset = ProfilePreset {
+                    name: if name.is_empty() {
+                        format!("Preset {}", self.settings.customization_presets.len() + 1)
+                    } else {
+                        name
+                    },
+                    persona_name: self.customization.persona_name.clone(),
+                    real_name: self.customization.real_name.clone(),
+                    summary: self.customization.summary.clone(),
+                };
+                if let Some(existing) = self
+                    .settings
+                    .customization_presets
+                    .iter_mut()
+                    .find(|p| p.name.eq_ignore_ascii_case(&preset.name))
+                {
+                    *existing = preset;
+                } else {
+                    self.settings.customization_presets.push(preset);
+                }
+                self.customization.preset_name.clear();
+                self.save_settings();
+                self.show_banner(
+                    tr("Personal_PresetSavedToast", "Customization preset saved."),
+                    InfoSeverity::Success,
+                    ctx,
+                );
+            }
+            Msg::CustomizationApplyPreset(idx) => {
+                if let Some(preset) = self.settings.customization_presets.get(idx).cloned() {
+                    self.customization.persona_name = preset.persona_name.clone();
+                    self.customization.real_name = preset.real_name.clone();
+                    self.customization.summary = preset.summary.clone();
+                    self.settings.persona_name = Some(preset.persona_name);
+                    self.settings.profile_real_name = Some(preset.real_name);
+                    self.settings.profile_summary = Some(preset.summary);
+                    self.save_settings();
+                    self.customization.last_result = None;
+                    self.show_banner(
+                        tf("Personal_PresetLoadedToast_Format", &[preset.name]),
+                        InfoSeverity::Info,
+                        ctx,
+                    );
+                }
+            }
+            Msg::CustomizationDeletePreset(idx) => {
+                if idx < self.settings.customization_presets.len() {
+                    self.settings.customization_presets.remove(idx);
+                    self.save_settings();
+                }
             }
 
             Msg::CooldownTick => {
@@ -1669,37 +1880,38 @@ impl Component for CalovoWinUi {
             Msg::InjectProcessesLoaded(res) => {
                 self.injection.loading = false;
                 match res {
-                    Ok(processes) => {
-                        let mut cs2: Vec<ProcessInfo> = processes
-                            .into_iter()
-                            .filter(|p| p.name.eq_ignore_ascii_case("cs2.exe"))
-                            .collect();
-                        cs2.sort_by_key(|p| p.pid);
+                    Ok(mut processes) => {
+                        processes.retain(|p| crate::injector::is_cs2_process_name(&p.name));
+                        processes.sort_by_key(|a| a.pid);
                         if let Some(pid) = self.injection.selected_pid {
-                            if !cs2.iter().any(|p| p.pid == pid) {
+                            if !processes.iter().any(|p| p.pid == pid) {
                                 self.injection.selected_pid = None;
                             }
                         }
                         if self.injection.selected_pid.is_none() {
-                            self.injection.selected_pid = cs2.first().map(|p| p.pid);
+                            self.injection.selected_pid = processes.first().map(|p| p.pid);
                         }
-                        self.injection.processes = cs2;
+                        self.injection.processes = processes;
                     }
                     Err(e) => self.injection.last_result = Some(Err(e)),
                 }
             }
             Msg::InjectSelectProcess(pid) => {
-                self.injection.selected_pid = Some(pid);
-                self.injection.last_result = None;
+                if self.injection.processes.iter().any(|p| p.pid == pid) {
+                    self.injection.selected_pid = Some(pid);
+                    self.injection.last_result = None;
+                }
             }
             Msg::InjectPickDll => {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter("DLL", &["dll"])
                     .pick_file()
                 {
-                    match validate_dll_path(&p) {
-                        Ok(path) => {
-                            self.injection.dll_path = Some(path);
+                    match inspect_dll(&p) {
+                        Ok(info) => {
+                            self.injection.dll_path = Some(info.path);
+                            self.injection.dll_arch = Some(info.machine_name);
+                            self.injection.dll_import_count = info.imports.len();
                             self.injection.last_result = None;
                         }
                         Err(e) => self.injection.last_result = Some(Err(e)),
@@ -1708,6 +1920,8 @@ impl Component for CalovoWinUi {
             }
             Msg::InjectClearDll => {
                 self.injection.dll_path = None;
+                self.injection.dll_arch = None;
+                self.injection.dll_import_count = 0;
                 self.injection.last_result = None;
             }
             Msg::InjectRun => {
@@ -1716,22 +1930,41 @@ impl Component for CalovoWinUi {
                 if self.injection.injecting {
                     return;
                 }
-                self.injection.injecting = true;
-                self.injection.last_result = None;
-                let target = self
+                let Some(target_process) = self
                     .injection
                     .processes
                     .iter()
-                    .find(|p| p.pid == pid)
-                    .map(|p| format!("{} (PID {})", p.name, pid))
-                    .unwrap_or_else(|| format!("PID {pid}"));
-                let dll_name = dll
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| dll.display().to_string());
+                    .find(|p| p.pid == pid && crate::injector::is_cs2_process_name(&p.name))
+                else {
+                    self.injection.last_result = Some(Err(
+                        "Select a running Counter-Strike 2 (cs2.exe) process, then try again."
+                            .to_string(),
+                    ));
+                    return;
+                };
+                let target = format!("{} (PID {})", target_process.name, pid);
+                self.injection.injecting = true;
+                self.injection.last_result = None;
                 ctx.spawn_background(move |_| {
-                    let res = inject_dll(pid, &dll)
-                        .map(|()| format!("Injected '{dll_name}' into {target}."));
+                    let res = match inject_dll(pid, &dll) {
+                        Ok(report) => {
+                            let name = report
+                                .dll
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| report.dll.display().to_string());
+                            let mut text = format!(
+                                "Injected '{name}' into {target} (module base 0x{:X}).",
+                                report.module_base
+                            );
+                            for warning in &report.warnings {
+                                text.push_str("\n• ");
+                                text.push_str(warning);
+                            }
+                            Ok(text)
+                        }
+                        Err(e) => Err(e),
+                    };
                     Msg::InjectDone(res)
                 });
             }
@@ -1765,7 +1998,7 @@ impl Component for CalovoWinUi {
                     if let Some(info) = &self.update.latest {
                         self.confirm = Some((
                             t("Updates_ConfirmTitle"),
-                            tf("Updates_ConfirmBody_Format", &[info.latest_version.clone()]),
+                            tf("Updates_ConfirmBody_Format", std::slice::from_ref(&info.latest_version)),
                             ConfirmAction::DownloadUpdate,
                         ));
                     }
@@ -1807,6 +2040,9 @@ impl Component for CalovoWinUi {
 
             // Demo Viewer
             Msg::DemoPickFile => {
+                if self.demo.loading {
+                    return;
+                }
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("CS2 Demo", &["dem"])
                     .pick_file()
@@ -1821,16 +2057,9 @@ impl Component for CalovoWinUi {
                         let res = demo::parse_demo_file(&path, &progress);
                         Msg::DemoLoadDone(res)
                     });
-                    let _ = ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick);
+                    self.demo.loading_timer = Some(ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick));
                 }
             }
-            Msg::DemoLoadSample => match demo::load_sample() {
-                Ok(replay) => {
-                    self.demo.loading = false;
-                    self.demo.load_replay(replay, "sample_inferno".into());
-                }
-                Err(e) => self.demo.fail(e),
-            },
             Msg::DemoLoadDone(res) => {
                 self.demo.loading = false;
                 match res {
@@ -1842,8 +2071,9 @@ impl Component for CalovoWinUi {
                 }
             }
             Msg::DemoLoadingTick => {
+                self.demo.loading_timer = None;
                 if self.demo.is_loading() {
-                    let _ = ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick);
+                    self.demo.loading_timer = Some(ctx.set_timeout(Duration::from_millis(120), Msg::DemoLoadingTick));
                 }
             }
             Msg::DemoTogglePlay => {
@@ -1852,6 +2082,7 @@ impl Component for CalovoWinUi {
                 }
                 if self.demo.playing {
                     self.demo.playing = false;
+                    self.demo.tick_timer = None;
                 } else {
                     if let Some(round) = self.demo.current_round() {
                         let (t_min, t_max) = demo::round_t_range(round);
@@ -1860,12 +2091,18 @@ impl Component for CalovoWinUi {
                         }
                     }
                     self.demo.playing = true;
-                    let _ = ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick);
+                    self.demo.tick_timer = Some(ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick));
                 }
             }
             Msg::DemoTick => {
+                self.demo.tick_timer = None;
+                if !self.demo.playing {
+                    return;
+                }
                 if demo::tick(self) {
-                    let _ = ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick);
+                    self.demo.tick_timer = Some(ctx.set_timeout(Duration::from_millis(50), Msg::DemoTick));
+                } else {
+                    self.demo.tick_timer = None;
                 }
             }
             Msg::DemoSeek(t) => {
@@ -1890,6 +2127,7 @@ impl Component for CalovoWinUi {
                 if self.demo.round_idx > 0 {
                     self.demo.round_idx -= 1;
                     self.demo.playing = false;
+                    self.demo.tick_timer = None;
                     if let Some(round) = self.demo.current_round() {
                         self.demo.t = demo::round_t_range(round).0;
                     }
@@ -1900,6 +2138,7 @@ impl Component for CalovoWinUi {
                 if self.demo.round_idx + 1 < len {
                     self.demo.round_idx += 1;
                     self.demo.playing = false;
+                    self.demo.tick_timer = None;
                     if let Some(round) = self.demo.current_round() {
                         self.demo.t = demo::round_t_range(round).0;
                     }
@@ -1907,6 +2146,7 @@ impl Component for CalovoWinUi {
             }
             Msg::DemoRestartRound => {
                 self.demo.playing = false;
+                self.demo.tick_timer = None;
                 if let Some(round) = self.demo.current_round() {
                     self.demo.t = demo::round_t_range(round).0;
                 }
@@ -1923,6 +2163,7 @@ impl Component for CalovoWinUi {
                 self.demo.mode = mode;
                 if mode != demo::DemoMode::Replay {
                     self.demo.playing = false;
+                    self.demo.tick_timer = None;
                 }
                 if mode == demo::DemoMode::Heatmap {
                     demo::refresh_heat(self);
@@ -1939,6 +2180,7 @@ impl Component for CalovoWinUi {
             Msg::DemoSetGrenadeKind(kind) => {
                 self.demo.grenade_kind = kind.min(4);
             }
+
         }
         self.ensure_cooldown_tick(ctx);
     }
@@ -1983,13 +2225,13 @@ impl Component for CalovoWinUi {
                 .icon(Icon::font("\u{E714}"))
                 .is_selected(self.page == Page::DemoViewer),
             NavigationViewItem::new()
-                .tag(Page::Personalization.tag())
-                .content(t("Nav_Personalization"))
+                .tag(Page::AccountCustomization.tag())
+                .content(tr("Nav_AccountCustomization", &t("Nav_Personalization")))
                 .icon(Icon::font("\u{E790}"))
-                .is_selected(self.page == Page::Personalization),
+                .is_selected(self.page == Page::AccountCustomization),
             NavigationViewItem::new()
                 .tag(Page::Injection.tag())
-                .content("Injection")
+                .content(tr("Nav_Injection", "Injection"))
                 .icon(Icon::font("\u{E8E5}"))
                 .is_selected(self.page == Page::Injection),
         );
@@ -2024,7 +2266,7 @@ impl Component for CalovoWinUi {
             Page::CachedAccounts => cached::view(self, ctx),
             Page::Loadout => loadout::view(self, ctx),
             Page::DemoViewer => demo::view(self, ctx),
-            Page::Personalization => personalization::view(self, ctx),
+            Page::AccountCustomization => personalization::view(self, ctx),
             Page::Injection => injection::view(self, ctx),
             Page::Settings => settings::view(self, ctx),
             Page::Updates => updates::view(self, ctx),
@@ -2033,7 +2275,7 @@ impl Component for CalovoWinUi {
 
         let banner_view: View = if let Some(b) = &self.banner {
             Border::new()
-                .padding(Thickness::new(24.0, 12.0, 24.0, 0.0))
+                .padding(Thickness::new(28.0, 12.0, 28.0, 0.0))
                 .content(
                     InfoBar::new()
                         .severity(to_infobar_severity(b.severity))
@@ -2049,7 +2291,7 @@ impl Component for CalovoWinUi {
 
         let busy_bar: View = if self.busy {
             Border::new()
-                .padding(Thickness::new(24.0, 8.0, 24.0, 0.0))
+                .padding(Thickness::new(28.0, 8.0, 28.0, 0.0))
                 .content(ProgressBar::new().is_indeterminate(true))
                 .into()
         } else {
@@ -2407,6 +2649,44 @@ fn build_dialogs(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Optio
     }
 
     None
+}
+
+/// Center-crops an image to a square, resizes it to 512x512 and writes it as a
+/// JPEG atomically (temp file + rename) to `dst`.
+fn save_avatar_512(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    let img = image::open(src).map_err(|e| format!("Could not open image: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err("Image has no pixels.".to_string());
+    }
+    let side = w.min(h);
+    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let resized = cropped.resize_exact(512, 512, image::imageops::FilterType::Lanczos3);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create avatar folder: {e}"))?;
+    }
+    let tmp = dst.with_extension("jpg.tmp");
+    let write_result = (|| -> Result<(), String> {
+        let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        resized
+            .to_rgb8()
+            .write_to(&mut out, image::ImageFormat::Jpeg)
+            .map_err(|e| e.to_string())?;
+        out.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not write avatar: {e}"));
+    }
+    if std::fs::rename(&tmp, dst).is_err() {
+        let _ = std::fs::remove_file(dst);
+        if let Err(e) = std::fs::rename(&tmp, dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Could not replace avatar: {e}"));
+        }
+    }
+    Ok(())
 }
 
 /// Launches the native WinUI 3 application.

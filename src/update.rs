@@ -122,7 +122,7 @@ pub fn normalize_version(value: &str) -> String {
     if let Some(stripped) = normalized.strip_prefix('v').or_else(|| normalized.strip_prefix('V')) {
         normalized = stripped;
     }
-    if let Some(index) = normalized.find(|c| c == '+' || c == '-') {
+    if let Some(index) = normalized.find(['+', '-']) {
         normalized = &normalized[..index];
     }
     if normalized.trim().is_empty() {
@@ -615,7 +615,7 @@ impl UpdateInstallerService {
         if update
             .artifact_url
             .as_deref()
-            .map_or(true, |url| url.trim().is_empty())
+            .is_none_or(|url| url.trim().is_empty())
         {
             return Err(UpdateError::Message(crate::i18n::t("Update_Error_EmptyUrl")).into());
         }
@@ -789,7 +789,7 @@ fn compute_sha256(path: &Path) -> std::io::Result<String> {
 
 fn windows_file_name(value: &str) -> String {
     value
-        .rsplit(|c| c == '/' || c == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
         .to_string()

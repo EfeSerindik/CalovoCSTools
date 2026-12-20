@@ -1,7 +1,7 @@
 ﻿//! Steam CM (Connection Manager) WebSocket client.
 //!
 //! Rust port of `SteamCmClient.cs`: connects to the CM websocket list, logs on
-//! with a Steam refresh token and a deterministic machine id, handles protobuf
+//! with an EYA refresh token and a deterministic machine id, handles protobuf
 //! envelopes, `EMsgMulti` (gzip) packets, service method calls, heartbeats,
 //! and Game Coordinator (GC) messages.
 
@@ -886,7 +886,7 @@ impl SteamCmClient {
         Ok(())
     }
 
-    /// Connect to a CM from the directory list and log on with the Steam refresh token.
+    /// Connect to a CM from the directory list and log on with the EYA refresh token.
     pub async fn connect_and_logon(&self, refresh_token: &str, steam_id: &str) -> CmResult<()> {
         let steam_id64: u64 = steam_id
             .parse()
@@ -1447,7 +1447,7 @@ pub struct SteamWebSession {
 }
 
 impl SteamWebSession {
-    /// Exchange the Steam refresh token for an access token over the logged-on CM
+    /// Exchange the EYA refresh token for an access token over the logged-on CM
     /// session and build the cookie header / session ids.
     pub async fn build(
         cm: &SteamCmClient,

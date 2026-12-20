@@ -1,6 +1,6 @@
 //! 2D Demo Viewer: native Rust rewrite of the CS2d demo viewer (github.com/zenojunior/cs2d).
 //!
-//! Opens a CS2 `.dem` file (or the bundled sample replay), parses it on a background
+//! Opens a CS2 `.dem` file, parses it on a background
 //! thread, and draws a fast 2D radar replay with round playback, heatmaps and grenade
 //! trajectories. Rendering uses native WinUI 3 shapes on a `Canvas`, so there is no
 //! browser, no WebAssembly and no image encoding per frame.
@@ -53,10 +53,13 @@ pub struct Round {
     pub end_tick: u32,
     pub post_end_tick: u32,
     pub winner: Option<String>,
+    pub reason: Option<String>,
     pub score_ct: i32,
     pub score_t: i32,
     pub ct_name: String,
     pub t_name: String,
+    /// Health damage per player (steamId -> total) in this round.
+    pub damage: HashMap<String, i32>,
     pub frames: Vec<Frame>,
     pub events: Vec<GameEvent>,
     pub bomb: Vec<BombKeyframe>,
@@ -97,6 +100,10 @@ pub enum GameEvent {
         #[serde(default)]
         attacker_steam_id: Option<String>,
         victim_steam_id: String,
+        #[serde(default)]
+        assister_steam_id: Option<String>,
+        #[serde(default)]
+        assisted_flash: bool,
         #[serde(default)]
         weapon: String,
         #[serde(default)]
@@ -176,6 +183,8 @@ pub struct Defuse {
     pub end_t: f64,
     pub defused: bool,
     pub has_kit: bool,
+    #[serde(default)]
+    pub steam_id: Option<String>,
 }
 
 // ============================================================ Map calibration
@@ -256,6 +265,10 @@ pub enum DemoMode {
 
 pub struct DemoState {
     pub loading: bool,
+    /// Kept alive so the playback timer is not cancelled when dropped.
+    pub tick_timer: Option<ComponentTimer>,
+    /// Kept alive while parsing so the progress UI keeps refreshing.
+    pub loading_timer: Option<ComponentTimer>,
     pub progress: Arc<AtomicU32>,
     pub loading_done: bool,
     pub error: Option<String>,
@@ -279,6 +292,8 @@ impl Default for DemoState {
     fn default() -> Self {
         Self {
             loading: false,
+            tick_timer: None,
+            loading_timer: None,
             progress: Arc::new(AtomicU32::new(0)),
             loading_done: false,
             error: None,
@@ -307,6 +322,8 @@ impl DemoState {
 
     pub fn load_replay(&mut self, replay: Arc<Replay>, file_name: String) {
         self.loading = false;
+        self.loading_timer = None;
+        self.tick_timer = None;
         self.error = None;
         let (t0, _) = replay
             .rounds
@@ -325,6 +342,9 @@ impl DemoState {
 
     pub fn fail(&mut self, error: String) {
         self.loading = false;
+        self.loading_timer = None;
+        self.tick_timer = None;
+        self.playing = false;
         self.error = Some(error);
         self.loading_done = true;
     }
@@ -332,12 +352,6 @@ impl DemoState {
     pub fn current_round(&self) -> Option<&Round> {
         self.replay.as_ref().and_then(|r| r.rounds.get(self.round_idx))
     }
-}
-
-pub fn load_sample() -> Result<Arc<Replay>, String> {
-    let json = include_str!("../../assets/sample_replay.json");
-    let replay: Replay = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    Ok(Arc::new(replay))
 }
 
 pub fn parse_demo_file(path: &std::path::Path, progress: &Arc<AtomicU32>) -> Result<Arc<Replay>, String> {
@@ -369,7 +383,7 @@ pub fn round_t_range(r: &Round) -> (f64, f64) {
     for b in &r.bomb {
         last = last.max(b.t);
     }
-    let start = first.min(0.0).max(-30.0);
+    let start = first.clamp(-30.0, 0.0);
     (start, last.max(start + 1.0))
 }
 
@@ -437,15 +451,15 @@ fn format_time(t: f64) -> String {
 // ============================================================ Interpolation
 
 #[derive(Clone)]
-struct PlayerNow {
-    steam_id: String,
+struct PlayerNow<'a> {
+    steam_id: &'a str,
     x: f64,
     y: f64,
     yaw: f64,
     health: i32,
     alive: bool,
-    side: String,
-    weapon: String,
+    side: &'a str,
+    weapon: &'a str,
 }
 
 fn angle_lerp(a: f64, b: f64, f: f64) -> f64 {
@@ -458,46 +472,45 @@ fn angle_lerp(a: f64, b: f64, f: f64) -> f64 {
     a + diff * f
 }
 
-fn interpolated(round: &Round, t: f64) -> Vec<PlayerNow> {
+fn interpolated<'a>(round: &'a Round, t: f64) -> Vec<PlayerNow<'a>> {
     let frames = &round.frames;
     if frames.is_empty() {
         return Vec::new();
     }
-    // Binary search for the last frame with frame.t <= t.
-    let idx = match frames.binary_search_by(|f| f.t.partial_cmp(&t).unwrap_or(std::cmp::Ordering::Equal)) {
-        Ok(i) => i,
-        Err(0) => 0,
-        Err(i) => i - 1,
-    };
+    // Last frame with frame.t <= t.
+    let idx = frames.partition_point(|f| f.t <= t).saturating_sub(1);
     let a = &frames[idx];
     let b = frames.get(idx + 1);
     let f = match b {
         Some(b) if b.t > a.t => ((t - a.t) / (b.t - a.t)).clamp(0.0, 1.0),
         _ => 0.0,
     };
-    let next: HashMap<&str, &PlayerState> = b
-        .map(|b| b.players.iter().map(|p| (p.steam_id.as_str(), p)).collect())
-        .unwrap_or_default();
+    let next = b.map(|b| b.players.as_slice());
     a.players
         .iter()
         .map(|p| {
-            let (x, y, yaw) = match next.get(p.steam_id.as_str()) {
-                Some(n) if f > 0.0 => (
+            let n = if f > 0.0 {
+                next.and_then(|players| players.iter().find(|n| n.steam_id == p.steam_id))
+            } else {
+                None
+            };
+            let (x, y, yaw) = match n {
+                Some(n) => (
                     p.x + (n.x - p.x) * f,
                     p.y + (n.y - p.y) * f,
                     angle_lerp(p.yaw, n.yaw, f),
                 ),
-                _ => (p.x, p.y, p.yaw),
+                None => (p.x, p.y, p.yaw),
             };
             PlayerNow {
-                steam_id: p.steam_id.clone(),
+                steam_id: &p.steam_id,
                 x,
                 y,
                 yaw,
                 health: p.health,
                 alive: p.alive,
-                side: p.side.clone(),
-                weapon: p.weapon.clone(),
+                side: &p.side,
+                weapon: &p.weapon,
             }
         })
         .collect()
@@ -540,11 +553,11 @@ pub fn refresh_heat(app: &mut CalovoWinUi) {
                 for ev in &r.events {
                     if let GameEvent::Kill { t, victim_steam_id, x, y, .. } = ev {
                         // Find the victim's side in the closest sampled frame.
-                        let side = r
+                        let frame = r
                             .frames
-                            .iter()
-                            .find(|f| f.t >= *t)
-                            .or(r.frames.last())
+                            .get(r.frames.partition_point(|f| f.t < *t))
+                            .or(r.frames.last());
+                        let side = frame
                             .and_then(|f| f.players.iter().find(|p| &p.steam_id == victim_steam_id))
                             .map(|p| p.side.as_str())
                             .or_else(|| start_side.get(victim_steam_id.as_str()).copied())
@@ -581,7 +594,7 @@ pub fn refresh_heat(app: &mut CalovoWinUi) {
             }
         }
     }
-    let max = grid.iter().cloned().fold(0.0f32, f32::max).max(1.0);
+    let max = grid.iter().copied().fold(0.0f32, f32::max).max(1.0);
     app.demo.heat_key = Some(key);
     app.demo.heat_grid = grid;
     app.demo.heat_max = max;
@@ -594,19 +607,11 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         &tr("Nav_DemoViewer", "Demo Viewer"),
         "Open a CS2 .dem file for a 2D radar replay with round playback, heatmaps and grenade trajectories.",
         Some(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    Button::new()
-                        .on_click(ctx.message(Msg::DemoLoadSample))
-                        .content(icon_button("\u{E7F4}", "Load Sample")),
-                    Button::new()
-                        .style(ButtonStyle::Accent)
-                        .is_enabled(!app.demo.loading)
-                        .on_click(ctx.message(Msg::DemoPickFile))
-                        .content(icon_button("\u{E8E5}", "Open .dem")),
-                ))
+            Button::new()
+                .style(ButtonStyle::Accent)
+                .is_enabled(!app.demo.loading)
+                .on_click(ctx.message(Msg::DemoPickFile))
+                .content(icon_button("\u{E8E5}", "Open .dem"))
                 .into(),
         ),
     );
@@ -621,21 +626,27 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .is_closable(false)
                 .title("Could not load demo")
                 .message(err.clone()),
-            empty_state("\u{E7F4}", "Demo Viewer", "Open a CS2 .dem file or load the bundled sample match."),
+            empty_state("\u{E7F4}", "Demo Viewer", "Open a CS2 .dem file to replay every round in 2D."),
         )).into()
     } else if app.demo.replay.is_none() {
         empty_state(
             "\u{E7F4}",
             "No demo loaded",
-            "Drop in a CS2 .dem file with 'Open .dem' to replay every round in 2D, or click 'Load Sample' to explore a bundled match instantly.",
+            "Drop in a CS2 .dem file with 'Open .dem' to replay every round in 2D with heatmaps and grenade trajectories.",
+        )
+    } else if app.demo.replay.as_ref().is_some_and(|r| r.rounds.is_empty()) {
+        empty_state(
+            "\u{E7F4}",
+            "No rounds found",
+            "This demo was parsed but contains no playable rounds (it may be a warmup or an incomplete recording).",
         )
     } else {
         loaded_view(app, ctx)
     };
 
     Border::new()
-        .padding(Thickness::new(24.0, 20.0, 24.0, 16.0))
-        .content(StackPanel::new().spacing(12.0).children((header, body)))
+        .padding(Thickness::uniform(PAGE_PADDING))
+        .content(StackPanel::new().spacing(16.0).children((header, body)))
         .into()
 }
 
@@ -828,6 +839,12 @@ fn loaded_view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 
     // ---------------- map area
     let cal = calibration(&replay.map);
+    // Interpolate once per frame and share between the canvas and side panel.
+    let now = if app.demo.mode == DemoMode::Replay {
+        interpolated(round, cur_t)
+    } else {
+        Vec::new()
+    };
     let map_stack: View = if let Some(cal) = &cal {
         let mut layers = Grid::new().width(MAP).height(MAP).children((
             Image::new()
@@ -838,7 +855,7 @@ fn loaded_view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .opacity(0.9),
         ));
         let canvas: Canvas = match app.demo.mode {
-            DemoMode::Replay => replay_canvas(app, replay, round, cur_t, cal),
+            DemoMode::Replay => replay_canvas(replay, round, cur_t, cal, &now),
             DemoMode::Grenades => grenade_canvas(app, round, cal),
             DemoMode::Heatmap => build_heat_canvas(&app.demo.heat_grid, app.demo.heat_max, app.demo.heat_kind),
         };
@@ -856,15 +873,15 @@ fn loaded_view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         .background(Color::rgb(18, 20, 24))
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(8.0))
-        .padding(Thickness::uniform(8.0))
+        .corner_radius(CornerRadius::uniform(10.0))
+        .padding(Thickness::uniform(10.0))
         .horizontal_alignment(HorizontalAlignment::Left)
         .vertical_alignment(VerticalAlignment::Top)
         .content(map_stack);
 
     // ---------------- side panel
     let side_panel = match app.demo.mode {
-        DemoMode::Replay => replay_side_panel(app, replay, round, cur_t),
+        DemoMode::Replay => replay_side_panel(replay, round, cur_t, &now),
         DemoMode::Heatmap => heat_side_panel(app),
         DemoMode::Grenades => grenade_side_panel(app, replay, round),
     };
@@ -883,11 +900,11 @@ fn loaded_view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
 // ============================================================ Replay canvas
 
 fn replay_canvas(
-    app: &CalovoWinUi,
     replay: &Replay,
     round: &Round,
     cur_t: f64,
     cal: &Cal,
+    now: &[PlayerNow<'_>],
 ) -> Canvas {
     let mut shapes: Vec<View> = Vec::new();
     let meta_by_id: HashMap<&str, &PlayerMeta> = replay
@@ -956,13 +973,11 @@ fn replay_canvas(
     }
 
     // ---- bomb (planted / on ground).
-    let mut planted: Option<(f64, f64)> = None;
     if let Some(kf) = round.bomb.iter().rev().find(|k| k.t <= cur_t + 0.05) {
         match kf.state.as_str() {
             "planted" | "ground" => {
                 if let (Some(x), Some(y)) = (kf.x, kf.y) {
                     let (px, py) = to_px(cal, x, y);
-                    planted = Some((px, py));
                     shapes.push(
                         Ellipse::new()
                             .width(14.0)
@@ -1029,8 +1044,7 @@ fn replay_canvas(
     }
 
     // ---- players (interpolated).
-    let now = interpolated(round, cur_t);
-    for p in &now {
+    for p in now {
         if !p.alive {
             continue;
         }
@@ -1038,8 +1052,8 @@ fn replay_canvas(
         if !(0.0..=MAP).contains(&px) || !(0.0..=MAP).contains(&py) {
             continue;
         }
-        let meta = meta_by_id.get(p.steam_id.as_str()).copied();
-        let color = player_color(meta, &p.side);
+        let meta = meta_by_id.get(p.steam_id).copied();
+        let color = player_color(meta, p.side);
         let rad = p.yaw.to_radians();
         let dx = rad.cos() * 15.0;
         let dy = -rad.sin() * 15.0;
@@ -1080,7 +1094,6 @@ fn replay_canvas(
         );
     }
 
-    let _ = (app, planted);
     Canvas::new().children(shapes)
 }
 
@@ -1184,60 +1197,101 @@ fn panel_card(title: &str, content: impl Into<View>) -> Border {
     .padding(Thickness::uniform(12.0))
 }
 
+fn player_name<'a>(meta_by_id: &HashMap<&str, &'a PlayerMeta>, sid: &str) -> &'a str {
+    meta_by_id.get(sid).map(|p| p.name.as_str()).unwrap_or("?")
+}
+
+fn player_side<'a>(
+    now_by_id: &HashMap<&str, &PlayerNow<'a>>,
+    meta_by_id: &HashMap<&str, &'a PlayerMeta>,
+    sid: &str,
+) -> &'a str {
+    now_by_id
+        .get(sid)
+        .map(|p| p.side)
+        .or_else(|| meta_by_id.get(sid).map(|m| m.start_side.as_str()))
+        .unwrap_or("")
+}
+
 fn replay_side_panel(
-    app: &CalovoWinUi,
     replay: &Replay,
     round: &Round,
     cur_t: f64,
+    now: &[PlayerNow<'_>],
 ) -> View {
-    let now = interpolated(round, cur_t);
-    let now_by_id: HashMap<&str, &PlayerNow> = now.iter().map(|p| (p.steam_id.as_str(), p)).collect();
+    let now_by_id: HashMap<&str, &PlayerNow> = now.iter().map(|p| (p.steam_id, p)).collect();
 
-    // Kills this round up to now.
+    // Kills / deaths / assists this round up to now.
     let mut kills_by: HashMap<&str, u32> = HashMap::new();
+    let mut deaths_by: HashMap<&str, u32> = HashMap::new();
+    let mut assists_by: HashMap<&str, u32> = HashMap::new();
     let mut recent_kills: Vec<&GameEvent> = Vec::new();
+    let mut bomb_events: Vec<(f64, &'static str, &'static str)> = Vec::new();
     for ev in &round.events {
-        if let GameEvent::Kill { t, attacker_steam_id, .. } = ev {
-            if *t <= cur_t {
-                if let Some(a) = attacker_steam_id {
-                    *kills_by.entry(a.as_str()).or_insert(0) += 1;
+        match ev {
+            GameEvent::Kill {
+                t,
+                attacker_steam_id,
+                victim_steam_id,
+                assister_steam_id,
+                ..
+            } => {
+                if *t <= cur_t {
+                    if let Some(a) = attacker_steam_id {
+                        *kills_by.entry(a.as_str()).or_insert(0) += 1;
+                    }
+                    *deaths_by.entry(victim_steam_id.as_str()).or_insert(0) += 1;
+                    if let Some(a) = assister_steam_id {
+                        *assists_by.entry(a.as_str()).or_insert(0) += 1;
+                    }
+                    recent_kills.push(ev);
                 }
-                recent_kills.push(ev);
             }
+            GameEvent::BombPlanted { t } if *t <= cur_t => {
+                bomb_events.push((*t, "Bomb planted", "\u{E7BA}"));
+            }
+            GameEvent::BombDefused { t } if *t <= cur_t => {
+                bomb_events.push((*t, "Bomb defused", "\u{E73E}"));
+            }
+            GameEvent::BombExploded { t } if *t <= cur_t => {
+                bomb_events.push((*t, "Bomb detonated", "\u{E945}"));
+            }
+            _ => {}
         }
     }
-    let name_of = |sid: &str| -> String {
-        replay
-            .players
-            .iter()
-            .find(|p| p.steam_id == sid)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "?".into())
+    recent_kills.sort_by(|a, b| a.t().partial_cmp(&b.t()).unwrap_or(std::cmp::Ordering::Equal));
+    let meta_by_id: HashMap<&str, &PlayerMeta> = replay
+        .players
+        .iter()
+        .map(|p| (p.steam_id.as_str(), p))
+        .collect();
+    let color_of_id = |sid: &str| -> Color {
+        let meta = meta_by_id.get(sid).copied();
+        player_color(meta, player_side(&now_by_id, &meta_by_id, sid))
     };
 
     // Roster split by current side (from the frame, falling back to start side).
-    let side_of = |meta: &PlayerMeta| -> String {
-        now_by_id
-            .get(meta.steam_id.as_str())
-            .map(|p| p.side.clone())
-            .unwrap_or_else(|| meta.start_side.clone())
-    };
     let mut ct_rows: Vec<View> = Vec::new();
     let mut t_rows: Vec<View> = Vec::new();
     for meta in &replay.players {
-        let side = side_of(meta);
+        let side = now_by_id
+            .get(meta.steam_id.as_str())
+            .map(|p| p.side)
+            .unwrap_or(meta.start_side.as_str());
         let st = now_by_id.get(meta.steam_id.as_str()).copied();
         let alive = st.map(|s| s.alive && s.health > 0).unwrap_or(false);
-        let color = player_color(Some(meta), &side);
+        let color = player_color(Some(meta), side);
         let kills = kills_by.get(meta.steam_id.as_str()).copied().unwrap_or(0);
-        let weapon = st.map(|s| s.weapon.clone()).unwrap_or_default();
+        let deaths = deaths_by.get(meta.steam_id.as_str()).copied().unwrap_or(0);
+        let assists = assists_by.get(meta.steam_id.as_str()).copied().unwrap_or(0);
+        let weapon = st.map(|s| s.weapon).unwrap_or("");
         let health = st.map(|s| s.health).unwrap_or(0);
         let row = Grid::new()
             .columns([
                 GridLength::Pixel(14.0),
                 GridLength::STAR,
-                GridLength::Auto,
-                GridLength::Pixel(34.0),
+                GridLength::Pixel(54.0),
+                GridLength::Pixel(32.0),
             ])
             .column_spacing(6.0)
             .opacity(if alive { 1.0 } else { 0.45 })
@@ -1254,21 +1308,22 @@ fn replay_side_panel(
                     .grid_column(1)
                     .children((
                         TextBlock::new()
-                            .text(meta.name.clone())
+                            .text(meta.name.as_str())
                             .font_size(12.5)
                             .font_weight(FontWeight::MEDIUM)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         caption(&if alive {
-                            format!("{} HP  •  {}", health, short_weapon(&weapon))
+                            format!("{} HP  •  {}", health, short_weapon(weapon))
                         } else {
-                            format!("dead  •  {}", short_weapon(&weapon))
+                            format!("dead  •  {}", short_weapon(weapon))
                         }),
                     )),
                 TextBlock::new()
-                    .text(format!("{kills}K"))
-                    .font_size(11.5)
+                    .text(format!("{kills}/{deaths}/{assists}"))
+                    .font_size(11.0)
                     .opacity(0.72)
                     .vertical_alignment(VerticalAlignment::Center)
+                    .text_alignment(TextAlignment::Right)
                     .grid_column(2),
                 TextBlock::new()
                     .text(format!("{}", health.max(0)))
@@ -1308,13 +1363,15 @@ fn replay_side_panel(
 
     let roster_card = panel_card(&format!("Scoreboard  •  Round {}", round.number), roster);
 
-    // Killfeed: last 6 kills up to now.
+    // Killfeed: last 6 kills up to now with team colors, weapons, HS and assists.
     let mut feed: Vec<View> = Vec::new();
     for ev in recent_kills.iter().rev().take(6) {
         if let GameEvent::Kill {
             t,
             attacker_steam_id,
             victim_steam_id,
+            assister_steam_id,
+            assisted_flash,
             weapon,
             headshot,
             ..
@@ -1322,16 +1379,74 @@ fn replay_side_panel(
         {
             let attacker = attacker_steam_id
                 .as_deref()
-                .map(name_of)
-                .unwrap_or_else(|| "World".into());
-            let victim = name_of(victim_steam_id);
-            let line = format!(
-                "{}  [{}]{}  {}",
-                attacker,
-                short_weapon(weapon),
-                if *headshot { " HS" } else { "" },
-                victim
+                .map(|sid| player_name(&meta_by_id, sid))
+                .unwrap_or("World");
+            let attacker_color = attacker_steam_id
+                .as_deref()
+                .map(&color_of_id)
+                .unwrap_or(ACCENT_MUTED);
+            let victim = player_name(&meta_by_id, victim_steam_id);
+            let victim_color = color_of_id(victim_steam_id);
+
+            let mut parts: Vec<View> = Vec::new();
+            parts.push(
+                TextBlock::new()
+                    .text(attacker)
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .foreground(attacker_color)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .max_width(110.0)
+                    .into(),
             );
+            let mut weapon_text = short_weapon(weapon).to_string();
+            if *headshot {
+                weapon_text.push_str(" • HS");
+            }
+            parts.push(
+                TextBlock::new()
+                    .text(weapon_text)
+                    .font_size(11.0)
+                    .opacity(0.72)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            );
+            if let Some(assist_sid) = assister_steam_id.as_deref() {
+                let assist_name = player_name(&meta_by_id, assist_sid);
+                let assist_text = if *assisted_flash {
+                    format!("+ {assist_name} (flash)")
+                } else {
+                    format!("+ {assist_name}")
+                };
+                parts.push(
+                    TextBlock::new()
+                        .text(assist_text)
+                        .font_size(10.5)
+                        .opacity(0.68)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .into(),
+                );
+            }
+            parts.push(
+                TextBlock::new()
+                    .text("→")
+                    .font_size(12.0)
+                    .opacity(0.55)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            );
+            parts.push(
+                TextBlock::new()
+                    .text(victim)
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .foreground(victim_color)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .max_width(110.0)
+                    .into(),
+            );
+
             feed.push(
                 Grid::new()
                     .columns([GridLength::Pixel(40.0), GridLength::STAR])
@@ -1342,12 +1457,14 @@ fn replay_side_panel(
                             .font_family("Consolas")
                             .font_size(11.0)
                             .opacity(0.65)
+                            .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(0),
-                        TextBlock::new()
-                            .text(line)
-                            .font_size(12.0)
-                            .text_trimming(TextTrimming::CharacterEllipsis)
-                            .grid_column(1),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(5.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1)
+                            .children(parts),
                     ))
                     .into(),
             );
@@ -1358,40 +1475,178 @@ fn replay_side_panel(
     }
     let killfeed_card = panel_card("Killfeed", StackPanel::new().spacing(5.0).children(feed));
 
-    // Round summary + selected grenades info.
+    // Round timeline: bomb plants / defuses / detonations up to now.
+    bomb_events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let timeline: Vec<View> = if bomb_events.is_empty() {
+        vec![caption("No bomb or defuse events yet.").into()]
+    } else {
+        bomb_events
+            .iter()
+            .rev()
+            .take(5)
+            .map(|(t, label, glyph)| {
+                Grid::new()
+                    .columns([GridLength::Pixel(40.0), GridLength::Pixel(19.0), GridLength::STAR])
+                    .column_spacing(5.0)
+                    .children((
+                        TextBlock::new()
+                            .text(format_time(*t))
+                            .font_family("Consolas")
+                            .font_size(11.0)
+                            .opacity(0.65)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
+                        FontIcon::new()
+                            .glyph(*glyph)
+                            .font_size(12.0)
+                            .foreground(ACCENT_WARNING)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1),
+                        TextBlock::new()
+                            .text(*label)
+                            .font_size(12.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(2),
+                    ))
+                    .into()
+            })
+            .collect()
+    };
+    let timeline_card = panel_card(
+        "Round Timeline",
+        StackPanel::new().spacing(5.0).children(timeline),
+    );
+
+    // Round summary + top damage.
     let win_text = match round.winner.as_deref() {
         Some("CT") => "Counter-Terrorists win the round",
         Some("T") => "Terrorists win the round",
         _ => "Round in progress",
     };
-    let summary_card = panel_card(
-        "Round Info",
-        StackPanel::new().spacing(4.0).children((
-            TextBlock::new().text(win_text).font_size(12.5).font_weight(FontWeight::MEDIUM),
-            caption(&format!(
-                "Kills: {}  •  Grenades thrown: {}  •  Final score: {} - {}",
-                recent_kills.len(),
-                round.grenade_paths.len(),
-                replay.final_score_ct,
-                replay.final_score_t
-            )),
-            caption("Use the slider to seek. Playback runs at 20 frames per second and advances to the next round automatically."),
-        )),
+    let reason_text = round
+        .reason
+        .as_deref()
+        .and_then(round_end_reason_label)
+        .or_else(|| {
+            // Fall back to the bomb events when the demo has no reason code.
+            round.events.iter().rev().find_map(|ev| {
+                if ev.t() > cur_t {
+                    return None;
+                }
+                match ev {
+                    GameEvent::BombDefused { .. } => Some("Bomb defused"),
+                    GameEvent::BombExploded { .. } => Some("Bomb detonated"),
+                    _ => None,
+                }
+            })
+        });
+    let mut summary_children: Vec<View> = vec![
+        TextBlock::new()
+            .text(win_text)
+            .font_size(12.5)
+            .font_weight(FontWeight::MEDIUM)
+            .into(),
+    ];
+    if let Some(reason) = reason_text {
+        summary_children.push(caption(reason).into());
+    }
+    summary_children.push(
+        caption(&format!(
+            "Kills: {}  •  Grenades thrown: {}  •  Final score: {} - {}",
+            recent_kills.len(),
+            round.grenade_paths.len(),
+            replay.final_score_ct,
+            replay.final_score_t
+        ))
+        .into(),
     );
 
-    let _ = app;
+    let mut damage_list: Vec<(&String, i32)> = round
+        .damage
+        .iter()
+        .filter(|(_, v)| **v > 0)
+        .map(|(k, v)| (k, *v))
+        .collect();
+    damage_list.sort_by_key(|(_, dmg)| std::cmp::Reverse(*dmg));
+    if !damage_list.is_empty() {
+        let mut dmg_rows: Vec<View> = Vec::new();
+        for (sid, dmg) in damage_list.iter().take(5) {
+            let color = color_of_id(sid);
+            dmg_rows.push(
+                Grid::new()
+                    .columns([GridLength::Pixel(10.0), GridLength::STAR, GridLength::Pixel(48.0)])
+                    .column_spacing(6.0)
+                    .children((
+                        Ellipse::new()
+                            .width(7.0)
+                            .height(7.0)
+                            .fill(color)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
+                        TextBlock::new()
+                            .text(player_name(&meta_by_id, sid.as_str()))
+                            .font_size(11.5)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .grid_column(1),
+                        TextBlock::new()
+                            .text(format!("{dmg} dmg"))
+                            .font_size(11.5)
+                            .opacity(0.75)
+                            .text_alignment(TextAlignment::Right)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(2),
+                    ))
+                    .into(),
+            );
+        }
+        summary_children.push(
+            TextBlock::new()
+                .text("Damage this round")
+                .font_size(11.5)
+                .font_weight(FontWeight::MEDIUM)
+                .opacity(0.85)
+                .into(),
+        );
+        summary_children.extend(dmg_rows);
+    }
+    summary_children.push(
+        caption("Use the slider to seek. Playback runs at 20 frames per second and advances to the next round automatically.")
+            .into(),
+    );
+    let summary_card = panel_card(
+        "Round Info",
+        StackPanel::new().spacing(4.0).children(summary_children),
+    );
+
     StackPanel::new()
         .spacing(10.0)
-        .children((roster_card, killfeed_card, summary_card))
+        .children((roster_card, killfeed_card, timeline_card, summary_card))
         .into()
 }
 
-fn short_weapon(w: &str) -> String {
+/// Human-readable label for the CS2 `m_eRoundWinReason` code stored in a replay.
+fn round_end_reason_label(reason: &str) -> Option<&'static str> {
+    match reason.trim() {
+        "1" | "19" => Some("Objective: bomb detonated"),
+        "7" => Some("Objective: bomb defused"),
+        "8" => Some("Counter-Terrorists eliminated the opposing team"),
+        "9" => Some("Terrorists eliminated the opposing team"),
+        "10" => Some("Round ended in a draw"),
+        "15" | "16" => Some("Time expired"),
+        "17" => Some("Terrorists surrendered"),
+        "18" => Some("Counter-Terrorists surrendered"),
+        "" => None,
+        _ => None,
+    }
+}
+
+fn short_weapon(w: &str) -> &str {
     let trimmed = w.trim();
     if trimmed.is_empty() {
-        "—".into()
+        "—"
     } else {
-        trimmed.to_string()
+        trimmed
     }
 }
 
@@ -1401,27 +1656,13 @@ fn heat_side_panel(app: &CalovoWinUi) -> View {
         1 => "Presence",
         _ => "Utility",
     };
-    let peak = app.demo.heat_grid.iter().cloned().fold(0.0f32, f32::max);
+    let peak = app.demo.heat_grid.iter().copied().fold(0.0f32, f32::max);
     let active_cells = app.demo.heat_grid.iter().filter(|v| **v > 0.0).count();
     let (r, g, b) = match app.demo.heat_kind {
         0 => (224u8, 64, 52),
         1 => (52, 146, 224),
         _ => (238, 172, 52),
     };
-    let legend = StackPanel::new().spacing(6.0).children((
-        TextBlock::new().text(format!("{:.0}%", 0.0)).font_size(1.0).height(0.0),
-        Grid::new()
-            .columns([GridLength::Pixel(90.0), GridLength::STAR])
-            .column_spacing(8.0)
-            .children((
-                Rectangle::new()
-                    .height(10.0)
-                    .fill(Color::argb(210, r, g, b))
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(0),
-                caption("high activity").grid_column(1),
-            )),
-    ));
     let stats_card = panel_card(
         &format!("{kind_label} Heatmap"),
         StackPanel::new().spacing(6.0).children((
@@ -1430,7 +1671,17 @@ fn heat_side_panel(app: &CalovoWinUi) -> View {
                 HEAT_N, HEAT_N
             )),
             caption(&format!("Peak cell value: {peak:.0}  •  Active cells: {active_cells}")),
-            legend,
+            Grid::new()
+                .columns([GridLength::Pixel(90.0), GridLength::STAR])
+                .column_spacing(8.0)
+                .children((
+                    Rectangle::new()
+                        .height(10.0)
+                        .fill(Color::argb(210, r, g, b))
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .grid_column(0),
+                    caption("high activity").grid_column(1),
+                )),
             caption("Switch between Deaths, Presence and Utility with the buttons above. Filter by side to compare teams."),
         )),
     );
@@ -1449,12 +1700,11 @@ fn grenade_side_panel(app: &CalovoWinUi, replay: &Replay, round: &Round) -> View
         4 => Some("he"),
         _ => None,
     };
-    let name_of = |sid: &Option<String>| -> String {
-        sid.as_deref()
-            .and_then(|s| replay.players.iter().find(|p| p.steam_id == s))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "Unknown".into())
-    };
+    let meta_by_id: HashMap<&str, &PlayerMeta> = replay
+        .players
+        .iter()
+        .map(|p| (p.steam_id.as_str(), p))
+        .collect();
     let mut rows: Vec<View> = Vec::new();
     let mut counts: HashMap<&str, u32> = HashMap::new();
     for path in &round.grenade_paths {
@@ -1476,7 +1726,15 @@ fn grenade_side_panel(app: &CalovoWinUi, replay: &Replay, round: &Round) -> View
                 .children((
                     Ellipse::new().width(8.0).height(8.0).fill(c).vertical_alignment(VerticalAlignment::Center),
                     TextBlock::new()
-                        .text(format!("{}  •  {}  •  {:.1}s", name_of(&path.thrower_steam_id), path.kind, dur))
+                        .text(format!(
+                            "{}  •  {}  •  {:.1}s",
+                            path.thrower_steam_id
+                                .as_deref()
+                                .map(|sid| player_name(&meta_by_id, sid))
+                                .unwrap_or("Unknown"),
+                            path.kind,
+                            dur
+                        ))
                         .font_size(12.0),
                 ))
                 .into(),
@@ -1520,9 +1778,16 @@ impl CalovoWinUi {
 mod tests {
     use super::*;
 
+    /// Bundled replay fixture used only by unit tests to exercise replay rendering helpers.
+    fn load_sample_replay() -> Result<Arc<Replay>, String> {
+        let json = include_str!("../../assets/sample_replay.json");
+        let replay: Replay = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        Ok(Arc::new(replay))
+    }
+
     #[test]
     fn sample_replay_loads_with_events_and_frames() {
-        let replay = load_sample().expect("sample replay parses");
+        let replay = load_sample_replay().expect("sample replay parses");
         assert_eq!(replay.map, "de_inferno");
         assert_eq!(replay.players.len(), 10);
         assert!(!replay.rounds.is_empty());
@@ -1537,5 +1802,32 @@ mod tests {
         assert!(b > a);
         let now = interpolated(round, 10.0);
         assert!(!now.is_empty());
+    }
+
+    #[test]
+    fn replay_parses_assists_and_reason_codes() {
+        let replay = load_sample_replay().expect("sample replay parses");
+        let assisted_kill = replay
+            .rounds
+            .iter()
+            .flat_map(|r| r.events.iter())
+            .find_map(|e| match e {
+                GameEvent::Kill {
+                    assister_steam_id: Some(assister),
+                    assisted_flash,
+                    ..
+                } => Some((assister.clone(), *assisted_flash)),
+                _ => None,
+            });
+        let (assister, flashed) = assisted_kill.expect("sample replay contains an assisted kill");
+        assert!(!assister.is_empty());
+        assert!(flashed, "sample assisted kill is a flash assist");
+        assert_eq!(round_end_reason_label("7"), Some("Objective: bomb defused"));
+        assert_eq!(
+            round_end_reason_label("8"),
+            Some("Counter-Terrorists eliminated the opposing team")
+        );
+        assert_eq!(round_end_reason_label(""), None);
+        assert_eq!(round_end_reason_label("999"), None);
     }
 }

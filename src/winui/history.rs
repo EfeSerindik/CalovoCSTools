@@ -275,7 +275,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
             let k_sel = key_lower.clone();
             let k_login = key_lower.clone();
             let k_del = key_lower.clone();
-            let export_line = format!("{}----{}", item.account_name, item.steam_token);
+            let export_line = format!("{}----{}", item.account_name, item.eya_token);
 
             let inner = Grid::new()
                 .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])

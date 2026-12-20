@@ -339,7 +339,7 @@ impl CreatedAccountsVault {
         let doc: VaultDocument = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|e| format!("Failed to parse credential vault: {e}"))?;
         let mut items = doc.accounts;
-        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        items.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         Ok(items)
     }
 
@@ -371,6 +371,7 @@ impl CreatedAccountsVault {
     }
 
     /// Encrypts sensitive fields with Windows DPAPI and appends/updates an account in the vault.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_account(
         &self,
         username: &str,
@@ -483,7 +484,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn vault_encrypts_and_decrypts_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("calovo-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-scratch")
+            .join(format!("vault-test-{}", uuid::Uuid::new_v4().simple()));
         let vault = CreatedAccountsVault::with_folder(dir.clone());
         let saved = vault
             .add_account("test_user_99", "test@example.com", "S3cur3!Pass#2026", "ABC12", "US", "main", true)

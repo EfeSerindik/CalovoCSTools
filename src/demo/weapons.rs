@@ -168,7 +168,7 @@ pub(crate) fn active_weapon_label(ctx: &Context, pawn: &Entity) -> String {
         return String::new();
     }
     match ctx.entities().get_by_handle(handle as usize) {
-        Ok(w) => disambiguate_usp(&w, weapon_label(w.class().name())),
+        Ok(w) => disambiguate_usp(w, weapon_label(w.class().name())),
         Err(_) => String::new(),
     }
 }
@@ -185,7 +185,7 @@ pub(crate) fn primary_weapon(ctx: &Context, pawn: &Entity) -> String {
                 Err(_) => continue,
             };
             if let Ok(w) = ctx.entities().get_by_handle(hv) {
-                let label = disambiguate_usp(&w, weapon_label(w.class().name()));
+                let label = disambiguate_usp(w, weapon_label(w.class().name()));
                 if label.is_empty() || NON_GUN_LABELS.contains(&label.as_str()) {
                     continue;
                 }

@@ -1,4 +1,4 @@
-//! Steam Login page (Manual Steam token, Credentials + Guard, and Auto License modes).
+//! Steam Login page (Manual EYA token, Credentials + Guard, and Auto License modes).
 
 use crate::i18n::{t, tf};
 use crate::util::{
@@ -70,7 +70,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                 .is_enabled(!app.busy)
                 .content(icon_button("\u{E7FC}", &t("Login_Btn_ApplyLoadout"))),
             Button::new()
-                .on_click(ctx.message(Msg::ApplyPersonalization))
+                .on_click(ctx.message(Msg::ApplyAccountCustomization))
                 .is_enabled(!app.busy)
                 .content(icon_button("\u{E77B}", &t("Login_Btn_Personalize"))),
             if app.busy {
@@ -132,28 +132,28 @@ fn manual_form(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
                     .column_spacing(6.0)
                     .children((
                         TextBlock::new()
-                            .text(t("Login_Field_Token"))
+                            .text(t("Login_Field_EyaToken"))
                             .font_size(13.0)
                             .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(0),
                         Button::new()
-                            .on_click(ctx.message(Msg::PasteToken))
+                            .on_click(ctx.message(Msg::PasteEyaToken))
                             .content(icon_button("\u{E8C8}", &t("Common_Paste")))
                             .grid_column(1),
                         Button::new()
-                            .on_click(ctx.message(Msg::ClearToken))
+                            .on_click(ctx.message(Msg::ClearEyaToken))
                             .content(icon_button("\u{E74D}", &t("Common_Clear")))
                             .grid_column(2),
                     )),
                 TextBox::new()
-                    .placeholder_text(t("Login_Field_Token_Placeholder"))
-                    .text(&app.login.steam_token)
+                    .placeholder_text(t("Login_Field_EyaToken_Placeholder"))
+                    .text(&app.login.eya_token)
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
                     .min_height(132.0)
                     .on_text_changed(ctx.callback(|v: Rc<str>| Msg::LoginTokenChanged(v.to_string()))),
             )),
-            caption(&t("Login_Token_Hint")),
+            caption(&t("Login_Eya_Hint")),
         ))
         .into()
 }

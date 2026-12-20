@@ -1,18 +1,100 @@
-//! DLL Injection page: target CS2, choose a .dll file, and inject.
+//! DLL Injection page: select a running Counter-Strike 2 (`cs2.exe`) process
+//! and a validated `.dll` file, then inject it with LoadLibraryExW (the DLL's
+//! own directory first on the dependency path).
+//!
+//! Injection is restricted exclusively to `cs2.exe` and uses only the standard
+//! LoadLibraryExW remote-thread stub. Calovo does not bypass Trusted Mode, VAC
+//! or any anti-cheat protection.
 
+use crate::i18n::tf;
 use crate::winui::style::*;
 use crate::winui::{CalovoWinUi, Msg};
 use windows_reactor::*;
 
+/// Counter-Strike 2 emblem extracted from the official CS2 mark, in two
+/// monochrome variants so it stays legible on light and dark Fluent surfaces.
+const CS2_LOGO_LIGHT_SVG: &[u8] = include_bytes!("../../assets/cs2_logo.svg");
+const CS2_LOGO_DARK_SVG: &[u8] = include_bytes!("../../assets/cs2_logo_dark.svg");
+
+/// Resolves whether the interface is effectively dark, following the Theme
+/// setting and, for "Default", the Windows apps theme.
+fn is_dark_theme(app: &CalovoWinUi) -> bool {
+    match app.settings.theme.as_str() {
+        "Dark" => true,
+        "Light" => false,
+        _ => system_prefers_dark(),
+    }
+}
+
+#[cfg(windows)]
+fn system_prefers_dark() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+        .map(|light| light == 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn system_prefers_dark() -> bool {
+    false
+}
+
+/// Empty state shown when no Counter-Strike 2 process is running: the CS2 logo
+/// (monochrome, matching the active Light/Dark surface) sits above the
+/// localized status message.
+fn cs2_not_running_state(dark_theme: bool, title: &str, subtitle: &str) -> View {
+    let logo = if dark_theme {
+        CS2_LOGO_DARK_SVG
+    } else {
+        CS2_LOGO_LIGHT_SVG
+    };
+    Border::new()
+        .padding(Thickness::uniform(28.0))
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .content(
+            StackPanel::new()
+                .spacing(10.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .children((
+                    Image::new()
+                        .source_svg(EncodedImage::from_static(logo))
+                        .width(232.0)
+                        .height(101.0)
+                        .stretch(Stretch::Uniform)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                    TextBlock::new()
+                        .text(title)
+                        .font_size(16.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                    TextBlock::new()
+                        .text(subtitle)
+                        .font_size(12.5)
+                        .opacity(0.68)
+                        .text_alignment(TextAlignment::Center)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .max_width(420.0)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                )),
+        )
+        .into()
+}
+
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
-        "DLL Injection",
-        "Inject a DLL into Counter-Strike 2 with the standard LoadLibrary method. Dependency DLLs in the same folder are loaded automatically. Only .dll files are supported.",
+        &tr("Inject_Title", "DLL Injection"),
+        &tr(
+            "Inject_Subtitle",
+            "Load a validated .dll into Counter-Strike 2 (cs2.exe) with LoadLibraryExW from a remote thread. The DLL's own folder is searched first for dependencies, and PE architecture/import checks run before anything is injected.",
+        ),
         Some(
             Button::new()
                 .on_click(ctx.message(Msg::InjectRefreshProcesses))
                 .is_enabled(!app.injection.loading)
-                .content(icon_button("\u{E72C}", "Refresh Processes"))
+                .content(icon_button("\u{E72C}", &tr("Inject_Refresh", "Refresh Processes")))
                 .into(),
         ),
     );
@@ -42,20 +124,29 @@ fn build_process_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
         .orientation(Orientation::Horizontal)
         .spacing(8.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .children((section_title("1. Target: CS2"), loading_view));
+        .children((
+            section_title(&tr("Inject_Step_Target", "1. Target process")),
+            loading_view,
+        ));
 
     let list_view: View = if st.processes.is_empty() {
         if st.loading {
             empty_state(
                 "\u{E7B8}",
-                "Loading...",
-                "Checking whether Counter-Strike 2 is running.",
+                &tr("Inject_Loading_Title", "Looking for Counter-Strike 2..."),
+                &tr(
+                    "Inject_Loading_Body",
+                    "Scanning running processes for cs2.exe.",
+                ),
             )
         } else {
-            empty_state(
-                "\u{E7B8}",
-                "CS2 is not open",
-                "Start Counter-Strike 2, then click Refresh Processes.",
+            cs2_not_running_state(
+                is_dark_theme(app),
+                &tr("Inject_NoProcesses_Title", "CS2 is not running"),
+                &tr(
+                    "Inject_NoProcesses_Body",
+                    "Start Counter-Strike 2, then click Refresh Processes. Calovo only targets cs2.exe.",
+                ),
             )
         }
     } else {
@@ -64,9 +155,9 @@ fn build_process_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
             let selected = st.selected_pid == Some(p.pid);
             let pid = p.pid;
             let badge_view: View = if selected {
-                badge("Selected", ACCENT_SUCCESS).into()
+                badge(&tr("Inject_Selected", "Selected"), ACCENT_SUCCESS).into()
             } else {
-                Border::new().width(0.0).height(0.0).into()
+                badge("CS2", ACCENT_WARNING).into()
             };
             let inner = Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
@@ -103,7 +194,16 @@ fn build_process_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> 
             .into()
     };
 
-    card(StackPanel::new().spacing(10.0).children((top, list_view)))
+    card(
+        StackPanel::new().spacing(10.0).children((
+            top,
+            caption(&tr(
+                "Inject_ProcessHint",
+                "Only Counter-Strike 2 (cs2.exe) is listed. If several CS2 processes are running, select the one you want to inject into.",
+            )),
+            list_view,
+        )),
+    )
 }
 
 fn build_dll_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Border {
@@ -113,14 +213,24 @@ fn build_dll_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Bord
         .dll_path
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "No DLL selected.".to_string());
+        .unwrap_or_else(|| tr("Inject_NoDllSelected", "No DLL selected."));
+
+    let info_line: View = if let Some(arch) = &st.dll_arch {
+        caption(&tf(
+            "Inject_DllInfo_Format",
+            &[arch.clone(), st.dll_import_count.to_string()],
+        ))
+        .into()
+    } else {
+        Border::new().height(0.0).into()
+    };
 
     let dll_row = Grid::new()
         .columns([GridLength::STAR, GridLength::Auto])
         .column_spacing(10.0)
         .children((
             StackPanel::new().spacing(4.0).grid_column(0).children((
-                section_title("2. Select DLL File"),
+                section_title(&tr("Inject_Step_Dll", "2. Select DLL file")),
                 TextBlock::new()
                     .text(&path_text)
                     .font_size(12.5)
@@ -128,6 +238,7 @@ fn build_dll_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Bord
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(has_dll)
                     .opacity(if has_dll { 1.0 } else { 0.7 }),
+                info_line,
             )),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -138,20 +249,21 @@ fn build_dll_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> Bord
                     Button::new()
                         .style(ButtonStyle::Accent)
                         .on_click(ctx.message(Msg::InjectPickDll))
-                        .content(icon_button("\u{E8E5}", "Choose DLL")),
+                        .content(icon_button("\u{E8E5}", &tr("Inject_ChooseDll", "Choose DLL"))),
                     Button::new()
                         .on_click(ctx.message(Msg::InjectClearDll))
                         .is_enabled(has_dll)
-                        .content(icon_button("\u{E74D}", "Clear")),
+                        .content(icon_button("\u{E74D}", &tr("Inject_Clear", "Clear"))),
                 )),
         ));
 
     card(
         StackPanel::new().spacing(8.0).children((
             dll_row,
-            caption(
-                "Only .dll files are accepted. The DLL file must match the target process architecture.",
-            ),
+            caption(&tr(
+                "Inject_DllHint",
+                "Only real .dll PE images are accepted. Calovo verifies the PE header, machine type and import table, checks for dependency conflicts with modules already loaded in CS2, and loads the DLL with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR so its own dependencies resolve from the DLL folder instead of the game's copies.",
+            )),
         )),
     )
 }
@@ -160,13 +272,9 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
     let st = &app.injection;
     let target_name = st
         .selected_pid
-        .and_then(|pid| {
-            st.processes
-                .iter()
-                .find(|p| p.pid == pid)
-                .map(|p| format!("{} (PID {})", p.name, pid))
-        })
-        .unwrap_or_else(|| "CS2 is not open".to_string());
+        .and_then(|pid| st.processes.iter().find(|p| p.pid == pid))
+        .map(|p| format!("{} (PID {})", p.name, p.pid))
+        .unwrap_or_else(|| tr("Inject_NoTarget", "No CS2 process selected"));
     let dll_name = st
         .dll_path
         .as_ref()
@@ -175,17 +283,30 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.display().to_string())
         })
-        .unwrap_or_else(|| "No DLL selected".to_string());
-    let ready = !st.processes.is_empty() && st.selected_pid.is_some() && st.dll_path.is_some() && !st.injecting;
+        .unwrap_or_else(|| tr("Inject_NoDll", "No DLL selected"));
+    let ready = st.selected_pid.is_some() && st.dll_path.is_some() && !st.injecting;
+
+    let trusted_mode_notice = InfoBar::new()
+        .severity(InfoBarSeverity::Informational)
+        .is_open(true)
+        .is_closable(false)
+        .title(tr(
+            "Inject_TrustedMode_Title",
+            "Counter-Strike 2 Trusted Mode",
+        ))
+        .message(tr(
+            "Inject_TrustedMode_Body",
+            "CS2 runs in Valve's Trusted Mode, which blocks third-party DLLs. Calovo uses only the standard LoadLibraryExW remote-thread method and does not bypass Trusted Mode, VAC or any anti-cheat protection.",
+        ));
 
     let action_row = Grid::new()
         .columns([GridLength::STAR, GridLength::Auto])
         .column_spacing(12.0)
         .children((
             StackPanel::new().spacing(6.0).grid_column(0).children((
-                section_title("3. Inject"),
-                kv_row("Target", &target_name, None),
-                kv_row("DLL", &dll_name, None),
+                section_title(&tr("Inject_Step_Run", "3. Inject")),
+                kv_row(&tr("Inject_Target", "Target"), &target_name, None),
+                kv_row(&tr("Inject_DllLabel", "DLL"), &dll_name, None),
             )),
             Button::new()
                 .style(ButtonStyle::Accent)
@@ -193,7 +314,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
                 .on_click(ctx.message(Msg::InjectRun))
                 .vertical_alignment(VerticalAlignment::Center)
                 .grid_column(1)
-                .content(icon_button("\u{E8E5}", "Inject DLL")),
+                .content(icon_button("\u{E8E5}", &tr("Inject_Run", "Inject DLL"))),
         ));
 
     let injecting_view: View = if st.injecting {
@@ -202,7 +323,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
             .spacing(8.0)
             .children((
                 ProgressRing::new().is_active(true).width(16.0).height(16.0),
-                caption("Injecting DLL..."),
+                caption(&tr("Inject_Injecting", "Injecting DLL...")),
             ))
             .into()
     } else {
@@ -211,30 +332,52 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
 
     let status_view: View = match &st.last_result {
         None => Border::new().height(0.0).into(),
-        Some(Ok(msg)) => InfoBar::new()
-            .severity(InfoBarSeverity::Success)
-            .is_open(true)
-            .is_closable(false)
-            .title("Injection complete")
-            .message(msg.as_str())
-            .into(),
-        Some(Err(err)) => InfoBar::new()
-            .severity(InfoBarSeverity::Error)
-            .is_open(true)
-            .is_closable(false)
-            .title("Injection failed")
-            .message(err.as_str())
-            .into(),
+        Some(Ok(msg)) => {
+            let mut children: Vec<View> = vec![InfoBar::new()
+                .severity(InfoBarSeverity::Success)
+                .is_open(true)
+                .is_closable(false)
+                .title(tr("Inject_Complete", "Injection complete"))
+                .into()];
+            children.push(
+                TextBlock::new()
+                    .text(msg)
+                    .font_size(12.5)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true)
+                    .into(),
+            );
+            card(StackPanel::new().spacing(6.0).children(children)).into()
+        }
+        Some(Err(err)) => {
+            let mut children: Vec<View> = vec![InfoBar::new()
+                .severity(InfoBarSeverity::Error)
+                .is_open(true)
+                .is_closable(false)
+                .title(tr("Inject_Failed", "Injection failed"))
+                .into()];
+            children.push(
+                TextBlock::new()
+                    .text(err)
+                    .font_size(12.5)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true)
+                    .into(),
+            );
+            card(StackPanel::new().spacing(6.0).children(children)).into()
+        }
     };
 
-    card(
-        StackPanel::new().spacing(10.0).children((
-            action_row,
-            injecting_view,
-            status_view,
-            caption(
-                "The DLL loads through LoadLibraryExW in a remote thread, and its own folder is searched first for dependency DLLs. Only inject DLLs you trust into processes you own or have permission to modify.",
-            ),
-        )),
-    )
+    let mut children: Vec<View> = vec![action_row.into(), trusted_mode_notice.into()];
+    children.push(injecting_view);
+    children.push(status_view);
+    children.push(
+        caption(&tr(
+            "Inject_Footer",
+            "The DLL is loaded with LoadLibraryExW in a remote thread using the DLL's own folder as the first dependency search location. Only inject DLLs you trust into CS2 processes you own or are authorized to modify.",
+        ))
+        .into(),
+    );
+
+    card(StackPanel::new().spacing(10.0).children(children))
 }

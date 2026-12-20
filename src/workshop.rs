@@ -30,29 +30,29 @@ impl SteamWorkshopService {
         Self
     }
 
-    /// Validate the Steam token, log on to the CM, build a web session, enumerate
+    /// Validate the EYA token, log on to the CM, build a web session, enumerate
     /// subscriptions and unsubscribe them over HTTP. Returns the number of
     /// successfully unsubscribed items.
     pub async fn clear_subscriptions(
         &self,
-        steam_token: &str,
+        eya_token: &str,
         progress: Option<WorkshopProgress>,
     ) -> anyhow::Result<usize> {
         report(&progress, t("Workshop_Progress_ValidatingToken"));
-        let token = validate_jwt(steam_token).map_err(|status| anyhow::anyhow!(status))?;
+        let token = validate_jwt(eya_token).map_err(|status| anyhow::anyhow!(status))?;
 
         let cm = SteamCmClient::new();
 
         let result = async {
             report(&progress, t("Workshop_Progress_Connecting"));
-            cm.connect_and_logon(steam_token, &token.steam_id).await?;
+            cm.connect_and_logon(eya_token, &token.steam_id).await?;
 
             report(
                 &progress,
-                tf("Workshop_Progress_LoggedIn_Format", &[token.steam_id.clone()]),
+                tf("Workshop_Progress_LoggedIn_Format", std::slice::from_ref(&token.steam_id)),
             );
             report(&progress, t("Workshop_Progress_GettingWebSession"));
-            let session = SteamWebSession::build(&cm, steam_token, &token.steam_id).await?;
+            let session = SteamWebSession::build(&cm, eya_token, &token.steam_id).await?;
 
             report(&progress, t("Workshop_Progress_GettingSubscriptions"));
             let client = http_client();
@@ -171,10 +171,10 @@ impl SteamWorkshopService {
     /// Alias for [`clear_subscriptions`](Self::clear_subscriptions).
     pub async fn clear_subscriptions_async(
         &self,
-        steam_token: &str,
+        eya_token: &str,
         progress: Option<WorkshopProgress>,
     ) -> anyhow::Result<usize> {
-        self.clear_subscriptions(steam_token, progress).await
+        self.clear_subscriptions(eya_token, progress).await
     }
 }
 

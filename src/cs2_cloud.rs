@@ -605,7 +605,7 @@ fn read_helper_result(result_path: &Path) -> Cs2CloudPushResult {
 
 fn parse_helper_result_text(text: &str) -> Cs2CloudPushResult {
     let mut values: HashMap<String, String> = HashMap::new();
-    for raw_line in text.split(|c| c == '\r' || c == '\n') {
+    for raw_line in text.split(['\r', '\n']) {
         let line = raw_line.trim_start_matches('\u{feff}'); // 容错 BOM
         if let Some(separator) = line.find('=') {
             if separator > 0 {
@@ -868,7 +868,7 @@ fn try_write_result(payload_dir: &Path, outcome: &WorkerOutcome) -> bool {
 
 /// 结果文件按行解析，多行异常消息压成单行。
 fn single_line(text: &str) -> String {
-    text.replace('\r', " ").replace('\n', " ")
+    text.replace(['\r', '\n'], " ")
 }
 
 /// 从 SteamErrMsg（char[1024]，ASCII、null 结尾）解出错误文字，用于日志诊断。
@@ -1209,8 +1209,11 @@ mod tests {
     use super::*;
 
     fn make_temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join("Calovo")
+        // The system temp directory is not writable in every sandboxed test
+        // runner, so keep scratch data inside the build output.
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-scratch")
             .join(format!("cs2check-test-{}-{}", tag, uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).unwrap();
         dir

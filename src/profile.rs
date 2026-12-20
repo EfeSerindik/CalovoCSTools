@@ -84,7 +84,7 @@ impl SteamProfileApplyResult {
     }
 }
 
-/// 通过 Steam refresh token 经 web 换 access token，再走 steamcommunity 表单应用个性化资料。
+/// 通过 EYA refresh token 经 web 换 access token，再走 steamcommunity 表单应用个性化资料。
 /// 全程 HTTP，不依赖 CM WebSocket。
 #[derive(Debug, Clone)]
 pub struct SteamProfileService {
@@ -116,7 +116,7 @@ impl SteamProfileService {
     /// 对应 C# `ApplyAsync`。
     pub async fn apply_async(
         &self,
-        steam_token: &str,
+        eya_token: &str,
         request: &SteamProfileApplyRequest,
         progress: Option<&(dyn Fn(&str) + Send + Sync)>,
     ) -> Result<SteamProfileApplyResult, String> {
@@ -138,13 +138,13 @@ impl SteamProfileService {
         }
 
         report_progress(progress, &t("Profile_Progress_ValidatingToken"));
-        let token = validate_jwt(steam_token)?;
+        let token = validate_jwt(eya_token)?;
 
         // C# 先连 CM 再用 CM 已登录会话换 web access token；Rust 侧直接走
         // login.steampowered.com/jwt/finalizelogin + settoken 转移 Cookie（见 SteamWebSession::build）。
         report_progress(progress, &t("Profile_Progress_Connecting"));
         report_progress(progress, &t("Profile_Progress_GettingWebSession"));
-        let session = SteamWebSession::build_with_client(&self.http, steam_token, &token.steam_id).await?;
+        let session = SteamWebSession::build_with_client(&self.http, eya_token, &token.steam_id).await?;
 
         let mut profile_applied = false;
         let mut profile_error = None;

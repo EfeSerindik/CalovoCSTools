@@ -239,7 +239,7 @@ pub fn format_template(template: &str, args: &[String]) -> String {
 }
 
 fn parse_arg_number(arg: &str) -> Option<f64> {
-    if arg.as_bytes().iter().any(|&b| b == b',') {
+    if arg.as_bytes().contains(&b',') {
         arg.replace(',', "").parse::<f64>().ok()
     } else {
         arg.parse::<f64>().ok()
@@ -280,7 +280,7 @@ fn format_with_commas(v: i64) -> String {
         out.push('-');
     }
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -323,28 +323,22 @@ mod tests {
     }
 
     #[test]
-    fn embedded_packs_include_vacnet_and_about_credits() {
+    fn embedded_packs_include_about_credits_and_cs2_injection() {
         let required = [
-            "Nav_Vacnet",
+            "Nav_Injection",
             "About_Tagline",
             "About_Credits_Section",
             "About_Credits_Authors_Label",
             "About_Credits_Thanks",
             "About_Credits_Yasin",
             "About_Credits_Efe",
-            "Vacnet_Title",
-            "Vacnet_Disclaimer_Body",
-            "Vacnet_Check_LaunchOptions_Insecure_Format",
-            "Vacnet_Check_Clock_Pass_Format",
-            "Vacnet_Check_Accounts_Flagged_Format",
-            "Vacnet_Compat_Xplay_Body",
-            "Vacnet_Cooldown_Section",
-            "Vacnet_Cooldown_Faceit_Body",
-            "Vacnet_Cooldown_Not_Body",
-            "Vacnet_Check_Cooldown_Active_Format",
-            "Vacnet_Source_ValveCooldowns",
-            "Vacnet_Source_VacWiki",
-            "Vacnet_OpenCs2Folder",
+            "Inject_Title",
+            "Inject_Subtitle",
+            "Inject_NoProcesses_Title",
+            "Inject_NoProcesses_Body",
+            "Inject_TrustedMode_Title",
+            "Inject_TrustedMode_Body",
+            "Inject_Footer",
         ];
         let en = embedded("en");
         for code in ["en", "tr", "ru", "zh-Hans", "zh-Hant"] {
@@ -362,11 +356,30 @@ mod tests {
                 assert!(pack.strings.contains_key(key), "{code} is missing {key}");
             }
         }
+        // Removed VAC-bypass leftovers and old launch-state injection keys must stay gone.
+        for code in ["en", "tr", "ru", "zh-Hans", "zh-Hant"] {
+            let pack = embedded(code);
+            assert!(
+                !pack.strings.keys().any(|key| key == "Nav_Vacnet" || key.starts_with("Vacnet_")),
+                "{code} still contains removed VACnet keys"
+            );
+            assert!(
+                !pack
+                    .strings
+                    .keys()
+                    .any(|key| key.starts_with("Inject_Cs2_") || key.starts_with("Inject_Guard_")),
+                "{code} still contains removed injection launch-state keys"
+            );
+            assert!(
+                !pack.strings.contains_key("Nav_TrustScore") && !pack.strings.contains_key("Nav_Inventory"),
+                "{code} still contains removed Trust Score / Inventory navigation keys"
+            );
+        }
         // Translations are actually localized rather than copied English strings.
         let tr = embedded("tr");
-        assert_ne!(tr.strings["Vacnet_Disclaimer_Title"], en.strings["Vacnet_Disclaimer_Title"]);
+        assert_ne!(tr.strings["Inject_NoProcesses_Title"], en.strings["Inject_NoProcesses_Title"]);
         let ru = embedded("ru");
-        assert_ne!(ru.strings["Vacnet_Disclaimer_Title"], en.strings["Vacnet_Disclaimer_Title"]);
+        assert_ne!(ru.strings["Inject_NoProcesses_Title"], en.strings["Inject_NoProcesses_Title"]);
     }
 
     #[test]
@@ -377,8 +390,8 @@ mod tests {
         assert_eq!(state.current.code, "ru");
         assert_eq!(state.fallback.code, "en");
         assert_eq!(
-            lookup(&state, "Vacnet_Title"),
-            Some(embedded("ru").strings["Vacnet_Title"].as_str())
+            lookup(&state, "Inject_Title"),
+            Some(embedded("ru").strings["Inject_Title"].as_str())
         );
         let key = "Workshop_Progress_ValidatingToken";
         assert!(!state.current.strings.contains_key(key), "expected {key} to be untranslated in ru");

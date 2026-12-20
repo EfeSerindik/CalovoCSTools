@@ -101,6 +101,23 @@ pub struct AppSettings {
     pub cs2_sync_source_steam_id: Option<String>,
     #[serde(default = "default_proxy")]
     pub update_proxy_site: String,
+    /// Locally saved Steam profile customization presets.
+    #[serde(default)]
+    pub customization_presets: Vec<ProfilePreset>,
+}
+
+/// A named snapshot of Steam profile fields for quick re-application.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilePreset {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub persona_name: String,
+    #[serde(default)]
+    pub real_name: String,
+    #[serde(default)]
+    pub summary: String,
 }
 
 impl Default for AppSettings {
@@ -118,6 +135,7 @@ impl Default for AppSettings {
             cs2_sync_on_login: false,
             cs2_sync_source_steam_id: None,
             update_proxy_site: default_proxy(),
+            customization_presets: Vec::new(),
         }
     }
 }
@@ -145,7 +163,7 @@ pub struct SteamAccountHistoryItem {
     #[serde(default)]
     pub steam_id: String,
     #[serde(default)]
-    pub steam_token: String,
+    pub eya_token: String,
     #[serde(default)]
     pub persona_name: Option<String>,
     #[serde(default)]
@@ -199,7 +217,7 @@ impl Default for SteamAccountHistoryItem {
         Self {
             account_name: String::new(),
             steam_id: String::new(),
-            steam_token: String::new(),
+            eya_token: String::new(),
             persona_name: None,
             avatar_url: None,
             avatar_path: None,
@@ -453,7 +471,7 @@ pub struct AccountImportEntry {
     #[serde(default)]
     pub account_name: String,
     #[serde(default)]
-    pub steam_token: String,
+    pub eya_token: String,
     #[serde(default)]
     pub steam_id: String,
     #[serde(default)]
