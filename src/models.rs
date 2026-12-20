@@ -101,6 +101,11 @@ pub struct AppSettings {
     pub cs2_sync_source_steam_id: Option<String>,
     #[serde(default = "default_proxy")]
     pub update_proxy_site: String,
+    /// Allow launching CS2 with the documented `-allow_third_party_software`
+    /// compatibility flag (disables Trusted Mode restrictions for third-party DLLs).
+    /// Disabled by default; does not bypass any anti-cheat protection.
+    #[serde(default)]
+    pub allow_third_party_software: bool,
     /// Locally saved Steam profile customization presets.
     #[serde(default)]
     pub customization_presets: Vec<ProfilePreset>,
@@ -135,6 +140,7 @@ impl Default for AppSettings {
             cs2_sync_on_login: false,
             cs2_sync_source_steam_id: None,
             update_proxy_site: default_proxy(),
+            allow_third_party_software: false,
             customization_presets: Vec::new(),
         }
     }

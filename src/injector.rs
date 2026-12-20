@@ -3,14 +3,11 @@
 //! Injection is restricted exclusively to Counter-Strike 2 (`cs2.exe`). The
 //! injector validates the selected DLL (extension, PE headers, machine type,
 //! import table), refuses architecture mismatches, checks for dependency
-//! conflicts, and then loads the DLL with `LoadLibraryExW` inside a remote
-//! thread using `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`
-//! so that the DLL's own dependencies resolve from the DLL directory instead of
-//! accidentally binding to CS2's copies (for example `steam_api64.dll`, `tier0.dll`
-//! or the VC runtime).
+//! conflicts, and then loads the DLL with `LoadLibraryW` inside a remote thread,
+//! the standard method used by ExtremeInjector and similar tools.
 //!
 //! Counter-Strike 2 runs in Valve's Trusted Mode, which blocks third-party
-//! DLLs. This module uses only the standard `LoadLibraryExW` remote-thread stub;
+//! DLLs. This module uses only the standard `LoadLibraryW` remote-thread method;
 //! it does not bypass Trusted Mode, VAC or any other anti-cheat protection.
 
 use std::collections::BTreeSet;
@@ -337,7 +334,8 @@ mod platform {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::System::Memory::{
         VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
-        PAGE_EXECUTE_READ, PAGE_READWRITE,
+        PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY,
+        PAGE_READWRITE, PAGE_WRITECOPY,
     };
     use windows_sys::Win32::System::Threading::{
         CreateRemoteThread, GetCurrentProcess, GetExitCodeThread, IsWow64Process2, OpenProcess,
@@ -345,11 +343,6 @@ mod platform {
         PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
         PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
     };
-
-    /// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`.
-    /// Dependencies are resolved from the DLL's own directory first, then the
-    /// target application directory, System32 and other default directories.
-    const LOAD_LIBRARY_SEARCH_FLAGS: u32 = 0x0000_0100 | 0x0000_1000;
 
     const STILL_ACTIVE: u32 = 259;
 
@@ -599,116 +592,8 @@ mod platform {
         Ok(warnings)
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn build_stub(
-        load_library_ex: u64,
-        get_last_error: u64,
-        flags: u32,
-        stub_va: u64,
-        result_va: u64,
-    ) -> Result<Vec<u8>, String> {
-        let mut code: Vec<u8> = Vec::with_capacity(64);
-        // sub rsp, 0x28 (shadow space + 16-byte stack alignment)
-        code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
-        // xor edx, edx (hFile = NULL)
-        code.extend_from_slice(&[0x31, 0xD2]);
-        // mov r8d, flags
-        code.extend_from_slice(&[0x41, 0xB8]);
-        code.extend_from_slice(&flags.to_le_bytes());
-        // mov rax, LoadLibraryExW; call rax
-        code.extend_from_slice(&[0x48, 0xB8]);
-        code.extend_from_slice(&load_library_ex.to_le_bytes());
-        code.extend_from_slice(&[0xFF, 0xD0]);
-        // mov [rip + disp], rax  (store HMODULE at result_va)
-        let next_ip = stub_va + code.len() as u64 + 7;
-        let disp = (result_va as i64) - (next_ip as i64);
-        code.extend_from_slice(&[0x48, 0x89, 0x05]);
-        code.extend_from_slice(&(disp as i32).to_le_bytes());
-        // test rax, rax
-        code.extend_from_slice(&[0x48, 0x85, 0xC0]);
-        // jne done (patched below)
-        let jnz_pos = code.len();
-        code.extend_from_slice(&[0x75, 0x00]);
-        // mov rax, GetLastError; call rax
-        code.extend_from_slice(&[0x48, 0xB8]);
-        code.extend_from_slice(&get_last_error.to_le_bytes());
-        code.extend_from_slice(&[0xFF, 0xD0]);
-        // mov [rip + disp], eax  (store error at result_va + 8)
-        let next_ip = stub_va + code.len() as u64 + 6;
-        let disp = ((result_va + 8) as i64) - (next_ip as i64);
-        code.extend_from_slice(&[0x89, 0x05]);
-        code.extend_from_slice(&(disp as i32).to_le_bytes());
-        let done_pos = code.len();
-        let rel = done_pos - (jnz_pos + 2);
-        if rel > i8::MAX as usize {
-            return Err("Internal error: remote stub jump out of range.".to_string());
-        }
-        code[jnz_pos + 1] = rel as u8;
-        // add rsp, 0x28; ret
-        code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x28, 0xC3]);
-        Ok(code)
-    }
-
-    #[cfg(target_arch = "x86")]
-    fn build_stub(
-        load_library_ex: u64,
-        get_last_error: u64,
-        flags: u32,
-        _stub_va: u64,
-        result_va: u64,
-    ) -> Result<Vec<u8>, String> {
-        let mut code: Vec<u8> = Vec::with_capacity(48);
-        // push flags
-        code.push(0x68);
-        code.extend_from_slice(&flags.to_le_bytes());
-        // push 0 (hFile)
-        code.extend_from_slice(&[0x6A, 0x00]);
-        // push dword ptr [esp + 12] (original lpParameter = path)
-        code.extend_from_slice(&[0xFF, 0x74, 0x24, 0x0C]);
-        // mov eax, LoadLibraryExW; call eax
-        code.push(0xB8);
-        code.extend_from_slice(&(load_library_ex as u32).to_le_bytes());
-        code.extend_from_slice(&[0xFF, 0xD0]);
-        // mov [result_va], eax
-        code.push(0xA3);
-        code.extend_from_slice(&(result_va as u32).to_le_bytes());
-        // test eax, eax
-        code.extend_from_slice(&[0x85, 0xC0]);
-        // jne done (patched below)
-        let jnz_pos = code.len();
-        code.extend_from_slice(&[0x75, 0x00]);
-        // mov eax, GetLastError; call eax
-        code.push(0xB8);
-        code.extend_from_slice(&(get_last_error as u32).to_le_bytes());
-        code.extend_from_slice(&[0xFF, 0xD0]);
-        // mov [result_va + 8], eax
-        code.push(0xA3);
-        code.extend_from_slice(&((result_va + 8) as u32).to_le_bytes());
-        let done_pos = code.len();
-        let rel = done_pos - (jnz_pos + 2);
-        if rel > i8::MAX as usize {
-            return Err("Internal error: remote stub jump out of range.".to_string());
-        }
-        code[jnz_pos + 1] = rel as u8;
-        // xor eax, eax; ret 4
-        code.extend_from_slice(&[0x31, 0xC0, 0xC2, 0x04, 0x00]);
-        Ok(code)
-    }
-
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-    fn build_stub(
-        _load_library_ex: u64,
-        _get_last_error: u64,
-        _flags: u32,
-        _stub_va: u64,
-        _result_va: u64,
-    ) -> Result<Vec<u8>, String> {
-        Err("Remote-thread injection is only implemented for x64 and x86 injectors.".to_string())
-    }
-
     /// Injects a DLL into the running Counter-Strike 2 (`cs2.exe`) process using
-    /// `LoadLibraryExW` in a remote thread, with the DLL's own directory on the
-    /// dependency search path. Non-CS2 processes are always rejected.
+    /// `LoadLibraryW` in a remote thread. Non-CS2 processes are always rejected.
     pub fn inject_dll(pid: u32, dll_path: &Path) -> Result<InjectionReport, String> {
         let dll = inspect_dll(dll_path)?;
         if pid == 0 {
@@ -779,161 +664,7 @@ mod platform {
 
         let warnings = check_dependencies(pid, &dll, Some(target_image.as_path()))?;
 
-        let kernel32 = wide("kernel32.dll");
-        let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
-        if module.is_null() {
-            return Err("Cannot resolve kernel32.dll.".to_string());
-        }
-        let load_library_ex =
-            unsafe { GetProcAddress(module, c"LoadLibraryExW".as_ptr() as *const u8) }
-                .ok_or_else(|| "Cannot resolve LoadLibraryExW.".to_string())?;
-        let get_last_error =
-            unsafe { GetProcAddress(module, c"GetLastError".as_ptr() as *const u8) }
-                .ok_or_else(|| "Cannot resolve GetLastError.".to_string())?;
-
-        let wide_path: Vec<u16> = dll
-            .path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let path_bytes = wide_path.len() * size_of::<u16>();
-        let result_offset = (path_bytes + 15) & !15;
-        let stub_offset = result_offset + 16;
-        // Reserve enough room for the longest stub variant.
-        let alloc_size = stub_offset + 256;
-
-        let remote = RemoteMemory::alloc(process.raw(), alloc_size)?;
-        let remote_base = remote.ptr() as usize;
-        let stub_va = (remote_base + stub_offset) as u64;
-        let result_va = (remote_base + result_offset) as u64;
-        let stub = build_stub(
-            load_library_ex as usize as u64,
-            get_last_error as usize as u64,
-            LOAD_LIBRARY_SEARCH_FLAGS,
-            stub_va,
-            result_va,
-        )?;
-
-        let mut payload = vec![0u8; alloc_size];
-        let raw_path: &[u8] =
-            unsafe { std::slice::from_raw_parts(wide_path.as_ptr() as *const u8, path_bytes) };
-        payload[..path_bytes].copy_from_slice(raw_path);
-        payload[stub_offset..stub_offset + stub.len()].copy_from_slice(&stub);
-
-        let mut written = 0usize;
-        let write_ok = unsafe {
-            WriteProcessMemory(
-                process.raw(),
-                remote.ptr(),
-                payload.as_ptr() as *const c_void,
-                payload.len(),
-                &mut written,
-            )
-        };
-        if write_ok == 0 || written != payload.len() {
-            return Err(format!("WriteProcessMemory failed: {}", last_error()));
-        }
-
-        // Make the stub executable (W^X) while keeping the path/result writable.
-        let mut old_protect: u32 = 0;
-        let protect_ok = unsafe {
-            VirtualProtectEx(
-                process.raw(),
-                remote_base.wrapping_add(stub_offset) as *const c_void,
-                stub.len(),
-                PAGE_EXECUTE_READ,
-                &mut old_protect,
-            )
-        };
-        if protect_ok == 0 {
-            return Err(format!(
-                "VirtualProtectEx (make stub executable) failed: {}",
-                last_error()
-            ));
-        }
-
-        let start: LPTHREAD_START_ROUTINE = unsafe { transmute(stub_va as usize) };
-        let thread = OwnedHandle::new(unsafe {
-            CreateRemoteThread(
-                process.raw(),
-                std::ptr::null(),
-                0,
-                start,
-                remote.ptr(),
-                0,
-                std::ptr::null_mut(),
-            )
-        });
-        let Some(thread) = thread else {
-            return Err(format!("CreateRemoteThread failed: {}", last_error()));
-        };
-
-        let wait = unsafe { WaitForSingleObject(thread.raw(), 10_000) };
-        if wait == WAIT_TIMEOUT {
-            // The remote thread may still be reading the path or about to write
-            // the result, so intentionally keep the allocation alive.
-            remote.leak();
-            return Err(format!(
-                "Timed out after 10 seconds waiting for LoadLibraryExW in PID {pid}. The target may be deadlocked inside DllMain or busy at a loader lock. The DLL may still finish loading."
-            ));
-        }
-        if wait != WAIT_OBJECT_0 {
-            remote.leak();
-            return Err(format!(
-                "Waiting for the remote thread failed: {}",
-                last_error()
-            ));
-        }
-
-        let mut result = [0u8; 16];
-        let mut read = 0usize;
-        let read_ok = unsafe {
-            ReadProcessMemory(
-                process.raw(),
-                remote_base.wrapping_add(result_offset) as *const c_void,
-                result.as_mut_ptr() as *mut c_void,
-                result.len(),
-                &mut read,
-            )
-        };
-        let mut exit_code: u32 = 0;
-        let code_ok = unsafe { GetExitCodeThread(thread.raw(), &mut exit_code) };
-        drop(thread);
-
-        let module_base = if read_ok != 0 && read == result.len() {
-            u64::from_le_bytes(result[0..8].try_into().unwrap_or([0; 8]))
-        } else if code_ok != 0 && exit_code != 0 && exit_code != STILL_ACTIVE {
-            u64::from(exit_code)
-        } else {
-            0
-        };
-        let load_error = if read_ok != 0 && read == result.len() {
-            u32::from_le_bytes(result[8..12].try_into().unwrap_or([0; 4]))
-        } else {
-            0
-        };
-
-        if module_base == 0 {
-            let hint = match load_error {
-                126 => " A required dependency DLL could not be found. Place dependencies next to the DLL; the DLL's own folder is searched first.",
-                193 => " The DLL is not a valid image for the target architecture (ERROR_BAD_EXE_FORMAT).",
-                1114 => " DllMain failed during process attach (ERROR_DLL_INIT_FAILED). Avoid creating threads, loading DLLs or calling into the target from DllMain.",
-                5 => " Access denied while loading the DLL.",
-                50 => " The request is not supported by the target process.",
-                _ => "",
-            };
-            let os_text = if load_error != 0 {
-                std::io::Error::from_raw_os_error(load_error as i32).to_string()
-            } else if code_ok == 0 {
-                last_error()
-            } else {
-                "unknown error".to_string()
-            };
-            return Err(format!(
-                "LoadLibraryExW failed in the target process: {os_text} (Win32 error {load_error}).{hint} Check that the DLL and all of its dependencies are valid and match the target."
-            ));
-        }
+        let module_base = remote_load_library(process.raw(), &dll.path)?;
 
         Ok(InjectionReport {
             pid,
@@ -942,6 +673,83 @@ mod platform {
             warnings,
         })
     }
+    /// Loads a DLL in the target process with the standard `LoadLibraryW` remote
+    /// thread method and returns its module base address.
+    fn remote_load_library(process: HANDLE, path: &Path) -> Result<u64, String> {
+        let kernel32 = wide("kernel32.dll");
+        let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
+        if module.is_null() {
+            return Err("Cannot resolve kernel32.dll.".to_string());
+        }
+        let load_library_w =
+            unsafe { GetProcAddress(module, c"LoadLibraryW".as_ptr() as *const u8) }
+                .ok_or_else(|| "Cannot resolve LoadLibraryW.".to_string())?;
+
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let path_bytes = wide_path.len() * size_of::<u16>();
+
+        let remote = RemoteMemory::alloc(process, path_bytes)?;
+        let raw_path: &[u8] =
+            unsafe { std::slice::from_raw_parts(wide_path.as_ptr() as *const u8, path_bytes) };
+        let mut written = 0usize;
+        let write_ok = unsafe {
+            WriteProcessMemory(
+                process,
+                remote.ptr(),
+                raw_path.as_ptr() as *const c_void,
+                path_bytes,
+                &mut written,
+            )
+        };
+        if write_ok == 0 || written != path_bytes {
+            return Err(format!("WriteProcessMemory failed: {}", last_error()));
+        }
+
+        let start: LPTHREAD_START_ROUTINE = unsafe { transmute(load_library_w as usize) };
+        let thread = OwnedHandle::new(unsafe {
+            CreateRemoteThread(
+                process,
+                std::ptr::null(),
+                0,
+                start,
+                remote.ptr(),
+                0,
+                std::ptr::null_mut(),
+            )
+        })
+        .ok_or_else(|| format!("CreateRemoteThread failed: {}", last_error()))?;
+
+        let wait = unsafe { WaitForSingleObject(thread.raw(), 10_000) };
+        if wait == WAIT_TIMEOUT {
+            remote.leak();
+            return Err(format!(
+                "Timed out after 10 seconds waiting for LoadLibraryW. The target may be deadlocked inside DllMain."
+            ));
+        }
+        if wait != WAIT_OBJECT_0 {
+            remote.leak();
+            return Err(format!("Waiting for the remote thread failed: {}", last_error()));
+        }
+
+        let mut exit_code: u32 = 0;
+        let code_ok = unsafe { GetExitCodeThread(thread.raw(), &mut exit_code) };
+        drop(thread);
+
+        if code_ok == 0 || exit_code == 0 || exit_code == STILL_ACTIVE {
+            return Err(format!(
+                "LoadLibraryW returned NULL in the target process. Check that the DLL and all of its dependencies are valid and match the target."
+            ));
+        }
+        Ok(u64::from(exit_code))
+    }
+
+
+    include!("injector_manual_map.rs");
+
 }
 
 #[cfg(not(windows))]
@@ -958,7 +766,7 @@ mod platform {
     }
 }
 
-pub use platform::{inject_dll, list_processes};
+pub use platform::{inject_dll, manual_map_dll, list_processes};
 
 #[cfg(test)]
 mod tests {

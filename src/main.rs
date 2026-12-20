@@ -19,6 +19,7 @@ fn set_app_user_model_id() {}
 
 fn main() {
     set_app_user_model_id();
+    calovo::update::cleanup_update_artifacts();
     let args: Vec<String> = std::env::args().collect();
 
     // Hidden helper mode for CS2 cloud config push (launched as a separate process so the

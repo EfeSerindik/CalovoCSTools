@@ -88,7 +88,7 @@ pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
         &tr("Inject_Title", "DLL Injection"),
         &tr(
             "Inject_Subtitle",
-            "Load a validated .dll into Counter-Strike 2 (cs2.exe) with LoadLibraryExW from a remote thread. The DLL's own folder is searched first for dependencies, and PE architecture/import checks run before anything is injected.",
+            "Load a validated .dll into Counter-Strike 2 (cs2.exe) with LoadLibraryW from a remote thread. PE architecture/import checks run before anything is injected.",
         ),
         Some(
             Button::new()
@@ -296,26 +296,39 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
         ))
         .message(tr(
             "Inject_TrustedMode_Body",
-            "CS2 runs in Valve's Trusted Mode, which blocks third-party DLLs. Calovo uses only the standard LoadLibraryExW remote-thread method and does not bypass Trusted Mode, VAC or any anti-cheat protection.",
+            "CS2 runs in Valve's Trusted Mode, which blocks third-party DLLs. Calovo uses only the standard LoadLibraryW remote-thread method and does not bypass Trusted Mode, VAC or any anti-cheat protection.",
         ));
 
-    let action_row = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
-        .column_spacing(12.0)
-        .children((
-            StackPanel::new().spacing(6.0).grid_column(0).children((
-                section_title(&tr("Inject_Step_Run", "3. Inject")),
-                kv_row(&tr("Inject_Target", "Target"), &target_name, None),
-                kv_row(&tr("Inject_DllLabel", "DLL"), &dll_name, None),
+    let action_row = StackPanel::new().spacing(6.0).children((
+        section_title(&tr("Inject_Step_Run", "3. Inject")),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(0)
+                    .children((
+                        caption(&tr("Inject_Method", "Injection method")),
+                        ComboBox::new()
+                            .items_source(["LoadLibrary (standard)", "Manual Map"])
+                            .selected_index(Some(st.method_idx))
+                            .width(200.0)
+                            .on_selection_changed(ctx.callback(|idx: Option<usize>| Msg::InjectMethodChanged(idx.unwrap_or(0)))),
+                    )),
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .is_enabled(ready)
+                    .on_click(ctx.message(Msg::InjectRun))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(1)
+                    .content(icon_button("\u{E8E5}", &tr("Inject_Run", "Inject DLL"))),
             )),
-            Button::new()
-                .style(ButtonStyle::Accent)
-                .is_enabled(ready)
-                .on_click(ctx.message(Msg::InjectRun))
-                .vertical_alignment(VerticalAlignment::Center)
-                .grid_column(1)
-                .content(icon_button("\u{E8E5}", &tr("Inject_Run", "Inject DLL"))),
-        ));
+        kv_row(&tr("Inject_Target", "Target"), &target_name, None),
+        kv_row(&tr("Inject_DllLabel", "DLL"), &dll_name, None),
+    ));
 
     let injecting_view: View = if st.injecting {
         StackPanel::new()
@@ -374,7 +387,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
     children.push(
         caption(&tr(
             "Inject_Footer",
-            "The DLL is loaded with LoadLibraryExW in a remote thread using the DLL's own folder as the first dependency search location. Only inject DLLs you trust into CS2 processes you own or are authorized to modify.",
+            "The DLL is loaded with LoadLibraryW in a remote thread. Only inject DLLs you trust into CS2 processes you own or are authorized to modify.",
         ))
         .into(),
     );

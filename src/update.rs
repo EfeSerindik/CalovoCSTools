@@ -625,6 +625,11 @@ impl UpdateInstallerService {
             return Err(UpdateError::Message(crate::i18n::t("Update_Error_NotInstaller")).into());
         }
 
+        // Validate that the advertised version is actually newer than the running one.
+        if !is_newer_version(&update.latest_version, &GitHubUpdateService::current_version()) {
+            return Err(UpdateError::Message("No newer version available.".into()).into());
+        }
+
         let temp_root = std::env::temp_dir()
             .join("Calovo")
             .join("updates")
@@ -769,6 +774,28 @@ async fn try_delete_partial(path: &Path) {
     if path.exists() {
         if let Err(error) = tokio::fs::remove_file(path).await {
             log_error(format!("清理未完成的更新下载临时文件失败。：{}", error));
+        }
+    }
+}
+
+/// Removes leftover update artifacts from previous runs.
+/// Keeps the directory for the currently running version so an in-progress
+/// update is not destroyed, and deletes any partial `.downloading` files.
+pub fn cleanup_update_artifacts() {
+    let root = std::env::temp_dir().join("Calovo").join("updates");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let current = GitHubUpdateService::current_version();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name != current {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        } else if name.ends_with(".downloading") {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

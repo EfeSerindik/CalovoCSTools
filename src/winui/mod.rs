@@ -31,7 +31,7 @@ use crate::cs2::{CsLoadoutService, CsPremierScoreService};
 use crate::cs2_cloud::Cs2CloudService;
 use crate::csweapon::by_def;
 use crate::i18n::{available_languages, initialize as init_i18n, set_language, t, tf};
-use crate::injector::{inject_dll, inspect_dll, list_processes, ProcessInfo};
+use crate::injector::{inject_dll, inspect_dll, list_processes, manual_map_dll, ProcessInfo};
 use crate::license::{default_servers, SteamLicenseClient};
 use crate::models::{
     AccountGroup, AccountImportEntry, AppSettings, CachedSteamLoginAccount, CsLoadoutPreset,
@@ -234,6 +234,7 @@ pub struct InjectionState {
     pub dll_arch: Option<String>,
     pub dll_import_count: usize,
     pub injecting: bool,
+    pub method_idx: usize,
     pub last_result: Option<Result<String, String>>,
 }
 
@@ -530,6 +531,7 @@ pub enum Msg {
     InjectPickDll,
     InjectClearDll,
     InjectRun,
+    InjectMethodChanged(usize),
     InjectDone(Result<String, String>),
 
     // Update
@@ -711,6 +713,7 @@ impl Component for CalovoWinUi {
                 dll_arch: None,
                 dll_import_count: 0,
                 injecting: false,
+                method_idx: 0,
                 last_result: None,
             },
             update: UpdateState {
@@ -1924,6 +1927,9 @@ impl Component for CalovoWinUi {
                 self.injection.dll_import_count = 0;
                 self.injection.last_result = None;
             }
+            Msg::InjectMethodChanged(idx) => {
+                self.injection.method_idx = idx;
+            }
             Msg::InjectRun => {
                 let Some(pid) = self.injection.selected_pid else { return; };
                 let Some(dll) = self.injection.dll_path.clone() else { return; };
@@ -1943,10 +1949,15 @@ impl Component for CalovoWinUi {
                     return;
                 };
                 let target = format!("{} (PID {})", target_process.name, pid);
+                let method_idx = self.injection.method_idx;
                 self.injection.injecting = true;
                 self.injection.last_result = None;
                 ctx.spawn_background(move |_| {
-                    let res = match inject_dll(pid, &dll) {
+                    let res = match if method_idx == 1 {
+                        manual_map_dll(pid, &dll)
+                    } else {
+                        inject_dll(pid, &dll)
+                    } {
                         Ok(report) => {
                             let name = report
                                 .dll
