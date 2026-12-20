@@ -7,7 +7,7 @@ use windows_reactor::*;
 pub fn view(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> View {
     let header = page_header(
         "DLL Injection",
-        "Inject a DLL into Counter-Strike 2 with the standard LoadLibrary method. Only .dll files are supported.",
+        "Inject a DLL into Counter-Strike 2 with the standard LoadLibrary method. Dependency DLLs in the same folder are loaded automatically. Only .dll files are supported.",
         Some(
             Button::new()
                 .on_click(ctx.message(Msg::InjectRefreshProcesses))
@@ -233,7 +233,7 @@ fn build_action_card(app: &CalovoWinUi, ctx: &mut ViewContext<CalovoWinUi>) -> B
             injecting_view,
             status_view,
             caption(
-                "The DLL loads through LoadLibraryW in a remote thread. Only inject DLLs you trust into processes you own or have permission to modify.",
+                "The DLL loads through LoadLibraryExW in a remote thread, and its own folder is searched first for dependency DLLs. Only inject DLLs you trust into processes you own or have permission to modify.",
             ),
         )),
     )

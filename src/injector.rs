@@ -1,7 +1,8 @@
 //! Minimal native DLL injection for Windows.
 //!
-//! Uses the standard remote-thread technique: the DLL path is written into the
-//! target process, then `LoadLibraryW` is called there with `CreateRemoteThread`.
+//! Uses the standard remote-thread technique: the DLL path and a small x64 stub
+//! are written into the target process, then `CreateRemoteThread` runs the stub,
+//! which calls `LoadLibraryExW` with the DLL-folder search flags.
 //! Only `.dll` files are accepted.
 
 use std::path::{Path, PathBuf};
@@ -51,10 +52,14 @@ mod platform {
     };
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
+        Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
         TH32CS_SNAPPROCESS,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_FLAGS,
+    };
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
     };
@@ -116,6 +121,87 @@ mod platform {
         })
     }
 
+    fn module_info_in_process(pid: u32, module_name: &str) -> Option<(usize, u32)> {
+        let snapshot = OwnedHandle::new(unsafe {
+            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
+        })?;
+        let mut entry = MODULEENTRY32W::default();
+        entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+        let mut more = unsafe { Module32FirstW(snapshot.raw(), &mut entry) };
+        while more != 0 {
+            let end = entry
+                .szModule
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szModule.len());
+            let name = String::from_utf16_lossy(&entry.szModule[..end]);
+            if name.eq_ignore_ascii_case(module_name) {
+                return Some((entry.modBaseAddr as usize, entry.modBaseSize));
+            }
+            more = unsafe { Module32NextW(snapshot.raw(), &mut entry) };
+        }
+        None
+    }
+
+    fn own_module_handle(module_name: &str) -> Option<HANDLE> {
+        let name = wide(module_name);
+        let handle = unsafe { GetModuleHandleW(name.as_ptr()) };
+        if handle.is_null() { None } else { Some(handle) }
+    }
+
+    /// Resolves a kernel32 export to the address it has inside the target process.
+    /// `GetProcAddress` follows export forwarders, so the function can live in
+    /// kernelbase.dll; both cases are handled.
+    fn remote_proc_address(pid: u32, proc_name: &[u8]) -> Result<usize, String> {
+        let proc_label = String::from_utf8_lossy(&proc_name[..proc_name.len().saturating_sub(1)]);
+        let kernel32 = own_module_handle("kernel32.dll")
+            .ok_or_else(|| "Cannot resolve kernel32.dll.".to_string())?;
+        let Some(proc) = (unsafe { GetProcAddress(kernel32, proc_name.as_ptr()) }) else {
+            return Err(format!("Cannot resolve {proc_label}."));
+        };
+        let local = proc as usize;
+        let own_pid = std::process::id();
+        let owner = ["kernel32.dll", "kernelbase.dll"]
+            .into_iter()
+            .find_map(|name| {
+                let (base, size) = module_info_in_process(own_pid, name)?;
+                (local >= base && local < base.saturating_add(size as usize))
+                    .then_some((name, base))
+            });
+        Ok(match owner {
+            Some((name, base)) => {
+                let target_base = module_info_in_process(pid, name)
+                    .map(|(base, _)| base)
+                    .unwrap_or(base);
+                target_base.wrapping_add(local - base)
+            }
+            None => local,
+        })
+    }
+
+    /// Builds x64 machine code that calls
+    /// `LoadLibraryExW(lpFileName /* rcx */, NULL, flags)` and returns.
+    fn x64_load_stub(load_library_ex: usize, flags: LOAD_LIBRARY_FLAGS) -> Vec<u8> {
+        let mut code = Vec::with_capacity(29);
+        // sub rsp, 28h (shadow space, keeps 16-byte stack alignment)
+        code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
+        // xor edx, edx (lpFile = NULL)
+        code.extend_from_slice(&[0x31, 0xD2]);
+        // mov r8d, flags
+        code.extend_from_slice(&[0x41, 0xB8]);
+        code.extend_from_slice(&flags.to_le_bytes());
+        // mov rax, load_library_ex
+        code.extend_from_slice(&[0x48, 0xB8]);
+        code.extend_from_slice(&(load_library_ex as u64).to_le_bytes());
+        // call rax
+        code.extend_from_slice(&[0xFF, 0xD0]);
+        // add rsp, 28h
+        code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x28]);
+        // ret
+        code.push(0xC3);
+        code
+    }
+
     fn machine_name(machine: IMAGE_FILE_MACHINE) -> &'static str {
         match machine {
             IMAGE_FILE_MACHINE_AMD64 => "64-bit (x64)",
@@ -162,7 +248,7 @@ mod platform {
         Ok(processes)
     }
 
-    /// Injects a DLL into the target process by calling `LoadLibraryW` in a remote thread.
+    /// Injects a DLL into the target process by calling `LoadLibraryExW` in a remote thread.
     pub fn inject_dll(pid: u32, dll_path: &Path) -> Result<(), String> {
         let dll = validate_dll_path(dll_path)?;
         if pid == 0 {
@@ -196,23 +282,33 @@ mod platform {
             }
         }
 
-        let kernel32 = wide("kernel32.dll");
-        let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
-        if module.is_null() {
-            return Err("Cannot resolve kernel32.dll.".to_string());
+        // The loader stub below is x64 only. The architecture check above guarantees
+        // that both sides match, so this only rejects non-x64 builds.
+        let current_machine = process_machine(unsafe { GetCurrentProcess() });
+        if current_machine != Some(IMAGE_FILE_MACHINE_AMD64) {
+            return Err("DLL injection is only supported from 64-bit (x64) builds.".to_string());
         }
-        let Some(load_library) = (unsafe { GetProcAddress(module, b"LoadLibraryW\0".as_ptr()) })
-        else {
-            return Err("Cannot resolve LoadLibraryW.".to_string());
-        };
-        let start: LPTHREAD_START_ROUTINE = unsafe { transmute(load_library) };
+
+        let remote_load = remote_proc_address(pid, b"LoadLibraryExW\0")?;
+        // Search the DLL's own folder for its dependency DLLs, then the default
+        // search paths. This keeps sibling dependency DLLs loading correctly.
+        let load_flags: LOAD_LIBRARY_FLAGS =
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        let stub = x64_load_stub(remote_load, load_flags);
 
         let wide_path: Vec<u16> = dll
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let bytes = wide_path.len() * size_of::<u16>();
+        let path_bytes = wide_path.len() * size_of::<u16>();
+        let stub_offset = (path_bytes + 15) & !15;
+        let mut payload = vec![0u8; stub_offset + stub.len()];
+        for (index, unit) in wide_path.iter().enumerate() {
+            payload[index * 2..index * 2 + 2].copy_from_slice(&unit.to_ne_bytes());
+        }
+        payload[stub_offset..].copy_from_slice(&stub);
+        let bytes = payload.len();
 
         let remote = unsafe {
             VirtualAllocEx(
@@ -232,7 +328,7 @@ mod platform {
             WriteProcessMemory(
                 process.raw(),
                 remote,
-                wide_path.as_ptr() as *const c_void,
+                payload.as_ptr() as *const c_void,
                 bytes,
                 &mut written,
             )
@@ -245,13 +341,16 @@ mod platform {
             return Err(format!("WriteProcessMemory failed: {error}"));
         }
 
+        let start: LPTHREAD_START_ROUTINE =
+            unsafe { transmute(remote as usize + stub_offset) };
+        let path_ptr = remote as *mut c_void;
         let thread = OwnedHandle::new(unsafe {
             CreateRemoteThread(
                 process.raw(),
                 std::ptr::null(),
                 0,
                 start,
-                remote,
+                path_ptr,
                 0,
                 std::ptr::null_mut(),
             )
@@ -268,7 +367,8 @@ mod platform {
         if wait == WAIT_TIMEOUT {
             // The remote thread may still read the path buffer, so leave it allocated.
             return Err(
-                "Timed out waiting for LoadLibraryW. The DLL may still finish loading.".to_string(),
+                "Timed out waiting for LoadLibraryExW. The DLL may still finish loading."
+                    .to_string(),
             );
         }
 
@@ -282,7 +382,7 @@ mod platform {
         }
         if exit_code == 0 {
             return Err(
-                "LoadLibraryW returned NULL. The DLL may be invalid or built for the wrong architecture."
+                "LoadLibraryExW returned NULL. The DLL or one of its dependency DLLs could not be loaded (check the architecture and the DLL folder)."
                     .to_string(),
             );
         }
